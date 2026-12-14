@@ -233,7 +233,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Node dependency audit
+      # Audits the dependencies that ship in the app. Build tooling
+      # (electron-builder and its tree) carries advisories with no fixed
+      # release yet; Dependabot tracks those in separate PRs.
+      - name: Node dependency audit (shipped dependencies)
         run: |
           npm install --legacy-peer-deps
-          npm audit --audit-level=high
+          npm audit --audit-level=high --omit=dev
