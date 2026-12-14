@@ -1,363 +1,181 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="GhostBackup — Silent. Secure. Auditable." width="100%">
-</p>
+# GhostBackup
 
-<p align="center">
-  <img src="https://img.shields.io/github/actions/workflow/status/Egyan07/GhostBackup/ci.yml?label=CI&logo=githubactions&logoColor=white" alt="CI">
-  <img src="https://img.shields.io/badge/tests-744%2B%20passing-brightgreen" alt="Tests">
-  <img src="https://img.shields.io/badge/backend-90%25%20coverage-brightgreen" alt="Backend Coverage">
-  <img src="https://img.shields.io/badge/frontend-75%25%20coverage-green" alt="Frontend Coverage">
-  <img src="https://img.shields.io/github/license/Egyan07/GhostBackup" alt="License">
-  <img src="https://img.shields.io/github/v/release/Egyan07/GhostBackup?label=latest&color=blue" alt="Release">
-  <img src="https://img.shields.io/badge/node-%3E%3D22-339933?logo=node.js&logoColor=white" alt="Node">
-  <img src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
-</p>
+![GhostBackup banner](assets/banner.svg)
 
-<p align="center">
-  <strong>31 API endpoints</strong> · <strong>744+ tests</strong> · <strong>90% backend coverage</strong> · <strong>7-year retention</strong> · <strong>AES-256-GCM</strong>
-</p>
+[![CI](https://img.shields.io/github/actions/workflow/status/Egyan07/GhostBackup/ci.yml?label=CI)](https://github.com/Egyan07/GhostBackup/actions)
+[![License](https://img.shields.io/github/license/Egyan07/GhostBackup)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
 
-<p align="center">
-  <strong>Author: <a href="https://github.com/Egyan07">Egyan07</a></strong> · Running in production at an accounting firm in the UK
-</p>
+GhostBackup copies folders from a Windows PC to one or two local SSDs. It runs on a daily schedule or when files change, encrypts each file with AES-256-GCM, checks every copy against a hash of the source, and writes the result to a SQLite log. When a run fails, it sends an email.
 
-> **Windows Only** — macOS and Linux are not supported.
-
-GhostBackup runs on a dedicated Windows machine, backs up your source folders to one or two local SSDs on a daily schedule, encrypts every file with AES-256-GCM, verifies integrity with xxhash, and emails you if anything fails. **No cloud. No subscriptions. No IT staff required.**
-
----
-
-## How It Works
-
-```
-Source Folders ──> Scan & Encrypt ──> Copy to SSD(s) ──> Verify & Log
-     |                  |                   |                  |
-  Your files     AES-256-GCM +       Primary + optional    xxhash check
-  on disk       per-file nonce      secondary SSD backup   + SQLite audit
-```
-
-**1. Schedule** — APScheduler triggers daily at your configured time, or Watchdog detects file changes in real-time.
-**2. Encrypt** — Every file is encrypted with AES-256-GCM (streaming, constant memory, per-file nonce).
-**3. Copy** — Files are written to the primary SSD and optionally mirrored to a secondary SSD.
-**4. Verify** — xxhash checksums confirm integrity. Results logged to SQLite. Failures trigger email alerts.
-
----
+It runs in a small accounting firm in the UK that has to keep seven years of daily records and did not want a cloud provider. Windows 10 and 11 only.
 
 ## Screenshots
 
-| Dashboard | Live Run | Restore |
-|-----------|----------|---------|
-| ![Dashboard](screenshots/Dashboard.png) | ![Live Run](screenshots/Live%20Run.png) | ![Restore](screenshots/Restore.png) |
-| *Run summary, SSD usage, next backup* | *Per-library progress and file feed* | *Date selection with dry-run preview* |
+| Dashboard | Live run | Restore |
+|---|---|---|
+| ![Dashboard](screenshots/Dashboard.png) | ![Live run](screenshots/Live%20Run.png) | ![Restore](screenshots/Restore.png) |
 
-| Email Alert |
-|-------------|
-| ![Email Alert](screenshots/Email%20Alerts.png) |
-| *SMTP alert confirming email notifications are configured* |
+The alert email looks like this. Nothing is sent unless SMTP is on.
 
----
+<img src="screenshots/Email%20Alerts.png" alt="Alert email" width="620">
 
-## Tech Stack
+## Install
 
-![Electron](https://img.shields.io/badge/Electron_45-191970?style=for-the-badge&logo=electron&logoColor=white)
-![React](https://img.shields.io/badge/React_18-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white)
-![Python](https://img.shields.io/badge/Python_3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![SQLite](https://img.shields.io/badge/SQLite-07405E?style=for-the-badge&logo=sqlite&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite_8-646CFF?style=for-the-badge&logo=vite&logoColor=white)
-![Vitest](https://img.shields.io/badge/Vitest-6E9F18?style=for-the-badge&logo=vitest&logoColor=white)
+**Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It installs the app and adds the desktop and Start menu shortcuts.
 
----
+**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, and an SSD with room for the backups.
 
-## Comparison
-
-| Feature | GhostBackup | Backblaze B2 | Veeam Free | IDrive |
-|---------|:-----------:|:------------:|:----------:|:------:|
-| AES-256-GCM encryption | :white_check_mark: | :white_check_mark: | :x: | :white_check_mark: |
-| No cloud / no vendor lock-in | :white_check_mark: | :x: | :white_check_mark: | :x: |
-| No subscription cost | :white_check_mark: | :x: | :white_check_mark: | :x: |
-| GUI dashboard + live progress | :white_check_mark: | :x: | :white_check_mark: | :white_check_mark: |
-| Per-file integrity verification | :white_check_mark: | :x: | :x: | :x: |
-| Dry-run restore preview | :white_check_mark: | :x: | :x: | :x: |
-| Full audit trail + CSV export | :white_check_mark: | :x: | :white_check_mark: | :white_check_mark: |
-| Open source | :white_check_mark: | :x: | :x: | :x: |
-
----
-
-## Features
-
-### Backup & Restore
-- **Scheduled daily backups** with configurable timezone (APScheduler)
-- **Real-time file watching** via Watchdog (15s debounce, 120s cooldown)
-- **Dual-SSD redundancy** — primary + optional secondary drive (3 copies total with source)
-- **Dry-run restore** — preview exactly which files will be restored before writing
-- **Smart retention** — daily/weekly policies with 7-year compliance floor and immutable guard window
-- **Automated pruning** that respects retention rules and the immutable window
-
-### Monitoring & Auditability
-- **Startup self-check** — 5 random files verified on every launch
-- **Email alerts** (SMTP) on failure, partial success, and completion
-- **Desktop notifications** for all backup outcomes
-- **Restore drill tracking** with escalating reminders (30/37/44 days)
-- **Full audit trail** — every config change, run, and file result logged to SQLite
-- **CSV export** of run history from the Logs page
-
-### Developer Experience
-- **744+ automated tests** across backend, frontend, and Electron
-- **Prettier + Husky** pre-commit hooks enforce formatting
-- **OpenAPI schema** auto-generated and validated in CI
-- **Structured error codes** (GB-Exxx) with actionable fix suggestions
-- **TypeScript strict mode** across the entire frontend
-
----
-
-## Quick Start
-
-### Option A — Installer (Recommended)
-
-1. Download `GhostBackup_Setup.exe` from **[Releases](https://github.com/Egyan07/GhostBackup/releases)**
-2. Run the installer and follow prompts
-3. Launch from desktop or start menu
-
-### Option B — Manual Setup
-
-**Requirements:** Windows 10/11, Python 3.10+, Node.js 22+, one SSD
-
-```bash
+```bat
 git clone https://github.com/Egyan07/GhostBackup.git
 cd GhostBackup
-install.bat    # guided setup: dependencies, encryption key, config
-start.bat      # launch the app
+install.bat
+start.bat
 ```
 
-Full guide: **[SETUP.md](SETUP.md)** | Disaster recovery: **[RECOVERY.md](RECOVERY.md)** | Offsite backup: **[OFFSITE.md](OFFSITE.md)**
+`install.bat` checks Python and Node, installs the dependencies, then asks for the source folder and the SSD paths. It writes `backend/config/config.yaml`, generates the encryption key and prints it once, so copy it somewhere else before you close the window.
 
----
+## What a run does
 
-## Testing
+1. The backup reads the source folders and finds new and changed files.
+2. Each file is encrypted with AES-256-GCM as a stream, so memory use stays flat on large files. Every file gets its own nonce, and the header carries a version and the key fingerprint.
+3. The encrypted file goes to the primary SSD, then to the second SSD if you configured one. The original stays where it is.
+4. The copy is hashed with xxhash and compared with the hash taken at the source. A mismatch fails that file and raises an alert.
+5. Every file result, run and config change goes into SQLite. The Logs page exports the run history as CSV.
 
-```bash
-npm test                    # all tests (frontend + electron)
-cd backend && pytest tests/ -v --cov=.  # backend tests
-```
+A run starts from the schedule in `config.yaml`, or from the file watcher when something changes. The watcher waits 15 seconds after the last change before it starts, then holds off for 120 seconds.
 
-| Suite | Tests | Coverage | CI |
-|-------|-------|----------|----|
-| Backend (pytest) | 407 | 90% line | :white_check_mark: |
-| Frontend (Vitest) | 260+ | 75%+ stmt | :white_check_mark: |
-| Electron (Vitest) | 77 | — | :white_check_mark: |
+The circuit breaker stops copying a source folder once more than 5 percent of its files have failed, provided at least three have failed. It sends an alert at that point instead of grinding through a broken drive.
 
-Covers: backup engine, all API endpoints, all 6 pages, all 8 components, IPC/preload/CSP, input validation, and auth edge cases.
+## Retention
 
----
+Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The compliance floor of seven years cannot be lowered in the UI. A guard window of seven days stops pruning from touching recent backups.
 
-## Architecture
-
-```
-┌──────────────────────────────────────────────────────────┐
-│  ELECTRON (main.js)                                      │
-│  API token generation · backend spawning · system tray   │
-└────────────────────────────┬─────────────────────────────┘
-                             │ env token
-                             ▼
-┌──────────────────────────────────────────────────────────┐
-│  FASTAPI (localhost:8765)                                │
-│  Auth middleware · APScheduler · Watchdog · syncer.py    │
-│  SQLite manifest · email alerts · desktop notifications  │
-└──────────────────────────────────────────────────────────┘
-                             ▲
-                             │ HTTP polling
-┌────────────────────────────┴─────────────────────────────┐
-│  REACT + TYPESCRIPT (Chromium sandbox + CSP)             │
-│  Dashboard · Live Run · Logs · Restore · Settings        │
-└──────────────────────────────────────────────────────────┘
-```
-
----
-
-## API
-
-31 endpoints. All require `X-API-Key` except `/health`. Full OpenAPI schema at `/openapi.json`.
-
-<details>
-<summary>View all endpoints</summary>
-
-| Group | Method | Endpoint | Description |
-|-------|--------|----------|-------------|
-| Core | GET | /health | Health check (no auth) |
-| Core | GET | /dashboard | Dashboard summary |
-| Core | GET | /health/deep | Comprehensive health check |
-| Runs | POST | /run/start | Start a backup run |
-| Runs | POST | /run/stop | Cancel active run |
-| Runs | GET | /run/status | Active run state |
-| Runs | GET | /runs | Run history |
-| Runs | GET | /runs/:id | Single run detail |
-| Runs | GET | /runs/:id/logs | Log entries for a run |
-| Runs | POST | /verify | Re-hash all backups |
-| Restore | POST | /restore | Restore files |
-| Config | GET | /config | Current configuration |
-| Config | PATCH | /config | Update configuration |
-| Config | GET | /config/audit | Config change audit trail |
-| Config | POST | /config/sites | Add a source folder |
-| Config | PATCH | /config/sites/:name | Update source |
-| Config | DELETE | /config/sites/:name | Remove source |
-| Settings | PATCH | /settings/smtp | Update SMTP |
-| Settings | POST | /settings/smtp/test | Send test email |
-| Settings | PATCH | /settings/retention | Update retention |
-| Settings | POST | /settings/prune | Trigger prune |
-| Settings | POST | /settings/encryption/generate-key | New encryption key |
-| Settings | GET | /settings/drill-status | Drill status |
-| Monitor | GET | /ssd/status | Disk usage |
-| Monitor | GET | /alerts | Alert list |
-| Monitor | POST | /alerts/:id/dismiss | Dismiss alert |
-| Monitor | POST | /alerts/dismiss-all | Dismiss all |
-| Monitor | GET | /watcher/status | Watcher state |
-| Monitor | POST | /watcher/start | Start watcher |
-| Monitor | POST | /watcher/stop | Stop watcher |
-
-</details>
-
----
+The app provides the tools for a retention policy. It is not a compliance certificate, and the rules differ by country.
 
 ## Configuration
 
-**File:** `backend/config/config.yaml` (generated by `install.bat`)
-**Template:** `backend/config/config.yaml.example`
+`backend/config/config.yaml` holds the SSD paths, source folders, encryption switch, schedule time and timezone, retention numbers, circuit breaker threshold and watcher timings. `backend/config/config.yaml.example` documents every key with the default value.
 
-Key settings: SSD paths, encryption toggle, source folders, retention policy (daily/weekly/compliance), schedule time and timezone, circuit breaker threshold (5%), watcher debounce/cooldown.
-
-**Environment Variables:**
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `GHOSTBACKUP_ENCRYPTION_KEY` | If encryption on | AES-256 key in Credential Manager. **If lost, backups are unrecoverable.** |
-| `GHOSTBACKUP_HKDF_SALT` | Recommended | Per-installation salt for key derivation |
-| `GHOSTBACKUP_SMTP_PASSWORD` | If email on | SMTP password (Gmail: use App Password) |
-| `GHOSTBACKUP_API_PORT` | No (default: 8765) | Backend port |
-| `GHOSTBACKUP_API_TOKEN` | Auto | Generated per launch. Do not set manually |
-
----
+| Variable | When it is needed | What it holds |
+|---|---|---|
+| `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in Windows Credential Manager. If you lose it, the backups cannot be opened. |
+| `GHOSTBACKUP_HKDF_SALT` | Recommended | Salt for key derivation, unique per installation |
+| `GHOSTBACKUP_SMTP_PASSWORD` | When email is on | SMTP password. Gmail needs an App Password. |
+| `GHOSTBACKUP_API_PORT` | Optional | Backend port, 8765 by default |
+| `GHOSTBACKUP_API_TOKEN` | Never | Generated for each launch by Electron |
 
 ## Security
 
-| Layer | Implementation |
-|-------|----------------|
-| Encryption | AES-256-GCM, streaming, per-file nonce, HKDF salt, versioned header. Fail-hard if key missing. |
-| Authentication | Per-launch token via `crypto.randomBytes(32)`, timing-safe comparison, rate limiting |
-| Path Safety | Traversal validation on all restore paths (null bytes, `..`, drive letters) |
-| Electron | Sandbox + context isolation + 10-directive CSP (no unsafe-eval, pinned connect-src) |
-| Database | `PRAGMA synchronous=FULL`, WAL checkpoints, 3-copy manifest rotation to SSD |
-| Integrity | xxhash at source, verified after every copy. Key fingerprint stored per file |
-| Process Safety | Port conflict detection validates process identity before termination |
+The backend listens on 127.0.0.1 only and checks an `X-API-Key` header on every route except `/health`. Electron generates that token with `crypto.randomBytes(32)` at each launch, and the backend compares it in constant time. Requests are rate limited.
 
-**Not covered:** No external security audit. API is localhost-only without TLS. Key stored in Credential Manager (`.env.local` fallback for CI).
+The window runs with sandbox and context isolation on, under a CSP that pins `connect-src` and allows no `unsafe-eval`. Restore paths are checked for null bytes, `..` sequences and drive letters before anything is written.
 
----
+Not covered: there has been no outside security audit, the API has no TLS because it never leaves the machine, and the key sits in Credential Manager with a `.env.local` fallback that CI uses. Those points are also in [SECURITY.md](SECURITY.md).
 
-## Retention & Compliance
+## Limits
 
-> GhostBackup provides tools that *support* compliance. It is not a compliance certification. Consult a legal professional for your jurisdiction.
+- Windows only. There is no macOS or Linux build.
+- Local drives only. No NAS, network share or cloud target.
+- No deduplication. Each run copies whole files.
+- One machine, one user. There is no server mode and no multi-user access.
+- Tested up to about 50 GB. Larger libraries have not been tested.
+- If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
-| Policy | Default | Purpose |
-|--------|---------|---------|
-| Daily | 365 days | Daily snapshots for 1 year |
-| Weekly | 2,555 days | Weekly snapshots for 7 years |
-| Compliance floor | 7 years | Cannot reduce below this |
-| Guard days | 7 days | Prevents accidental pruning of recent backups |
+## API
 
-Full audit trail: config changes, run history, per-file records, integrity verification results — all in SQLite with CSV export.
+The backend has 33 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs.
 
----
+<details>
+<summary>Endpoint list</summary>
 
-## Limitations
+| Group | Method | Path |
+|---|---|---|
+| Core | GET | `/health` |
+| Core | GET | `/health/deep` |
+| Core | GET | `/dashboard` |
+| Monitor | GET | `/ssd/status` |
+| Monitor | GET | `/alerts` |
+| Monitor | POST | `/alerts/{alert_id}/dismiss` |
+| Monitor | POST | `/alerts/dismiss-all` |
+| Runs | POST | `/run/start` |
+| Runs | POST | `/run/stop` |
+| Runs | GET | `/run/status` |
+| Runs | GET | `/runs` |
+| Runs | GET | `/runs/export` |
+| Runs | GET | `/runs/{run_id}` |
+| Runs | GET | `/runs/{run_id}/logs` |
+| Runs | GET | `/runs/{run_id}/files` |
+| Runs | POST | `/verify` |
+| Restore | POST | `/restore` |
+| Config | GET | `/config` |
+| Config | PATCH | `/config` |
+| Config | POST | `/config/reset` |
+| Config | GET | `/config/audit` |
+| Config | POST | `/config/sites` |
+| Config | PATCH | `/config/sites/{site_name}` |
+| Config | DELETE | `/config/sites/{site_name}` |
+| Settings | PATCH | `/settings/smtp` |
+| Settings | POST | `/settings/smtp/test` |
+| Settings | PATCH | `/settings/retention` |
+| Settings | POST | `/settings/prune` |
+| Settings | POST | `/settings/encryption/generate-key` |
+| Settings | GET | `/settings/drill-status` |
+| Watcher | GET | `/watcher/status` |
+| Watcher | POST | `/watcher/start` |
+| Watcher | POST | `/watcher/stop` |
 
-| Limitation | Detail |
-|------------|--------|
-| Windows only | Windows 10/11 required |
-| Local drives only | No cloud, NAS, or network shares |
-| No offsite | Local redundancy only — see [OFFSITE.md](OFFSITE.md) |
-| No deduplication | Full file copy on each run |
-| Single machine | No multi-user or networked deployment |
-| Scale | Tested to ~50GB. 500GB+ untested |
-| Key loss | If encryption key is lost from all locations, backups are permanently unrecoverable |
+</details>
 
----
+## Restore
+
+The Restore page lists the runs it can restore from. Pick a date, run a dry-run preview, and check the file list before anything is written. The restore writes decrypted files to a folder you choose and never overwrites the encrypted backups.
+
+Restore drills are tracked separately. The app reminds you at 30, 37 and 44 days if a drill has not been done, because a backup nobody has restored is a guess.
 
 ## Troubleshooting
 
-| Problem | Fix |
-|---------|-----|
-| "Port already in use" | Quit via tray icon (X just hides to tray) |
-| "Service stopped unexpectedly" | `pip install -r backend/requirements.txt` then relaunch |
-| Email not arriving | Gmail needs an App Password. Host: `smtp.gmail.com`, port: `587` |
-| Backup not on schedule | Check sidebar dot is green. Verify `schedule.time` in config |
-| Can't find file on SSD | Encrypted files use `.ghostenc`. Restore via the app |
-| How to update | `git pull && pip install -r backend/requirements.txt && npm install --legacy-peer-deps` |
+| Symptom | Cause and fix |
+|---|---|
+| "Port already in use" | The app is still running in the tray. Closing the window only hides it. Quit from the tray icon. |
+| "Service stopped unexpectedly" | The Python dependencies are missing or broken. Run `pip install -r backend/requirements.txt` and relaunch. |
+| No alert email | Check the SMTP settings and send the test message from Settings. Gmail needs an App Password on port 587. |
+| Nothing runs on schedule | Check that the dot in the sidebar is green, then check `schedule.time` and the timezone in the config. |
+| A file is missing on the SSD | Encrypted files are stored with the `.ghostenc` extension. Open them through the app, not Explorer. |
+| Updating | `git pull`, then `pip install -r backend/requirements.txt`, then `npm install --legacy-peer-deps` |
 
-For disaster recovery (lost key, corrupted DB, SSD failure): **[RECOVERY.md](RECOVERY.md)**
+## Development
 
----
-
-## Contributing
-
-Built for an accounting firm in the UK, open-sourced under MIT.
-
-### Development Setup
+The window is React 18 with TypeScript in strict mode, running in Electron 45 and built by Vite. The backend is FastAPI with SQLite, APScheduler and Watchdog.
 
 ```bash
-git clone https://github.com/Egyan07/GhostBackup.git
-cd GhostBackup
 pip install -r backend/requirements.txt
 npm install --legacy-peer-deps
-npm run dev                 # starts React dev server + Electron
+npm run dev          # Vite on port 3000 plus Electron
 ```
 
-### Before Submitting a PR
+| Check | Command |
+|---|---|
+| Backend tests (407) | `pytest backend/tests -v` |
+| Frontend tests (270) | `npm run test:frontend` |
+| Electron tests (113) | `npm run test:electron` |
+| Coverage | `npm run test:coverage` |
+| Types | `npm run typecheck` |
+| Lint | `npm run lint` |
+| Formatting | `npm run format:check` |
 
-```bash
-cd backend && python -m pytest tests/ -v   # backend tests pass
-npm test                                    # frontend + electron tests pass
-npm run format:check                        # Prettier formatting
-npm run lint                                # ESLint clean
-```
+CI runs the same commands on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship.
 
-**Contributions welcome:** Linux/macOS support, NAS/network drives, E2E test coverage, documentation.
+Contributions are welcome. Linux and macOS support, network share targets and end-to-end tests are the open items. Run the checks above before you open a pull request.
 
----
+## Docs
 
-## Use Cases
-
-- **Accounting firms** — 7-year retention for UK Companies Act / HMRC
-- **Legal offices** — encrypted client files with full audit trail
-- **Financial services** — scheduled, verifiable backups with failure alerts
-- **Medical practices** — encrypted patient records (verify GDPR/NHS DSPT separately)
-- **Any small business** — encrypted, automated, auditable local backups without cloud dependency
-
----
-
-## Roadmap
-
-| Target | Status |
-|--------|--------|
-| Linux / macOS support | Planned |
-| NAS / network share backup | Planned |
-| Block-level deduplication | Under consideration |
-| Cloud sync option (opt-in, encrypted) | Under consideration |
-| Multi-language UI | Future |
-| Mobile companion app (read-only status) | Future |
-
-Have a suggestion? [Open a feature request](https://github.com/Egyan07/GhostBackup/issues/new?template=feature_request.yml).
-
----
+- [SETUP.md](SETUP.md) install and first backup
+- [RECOVERY.md](RECOVERY.md) lost key, corrupted database, failed SSD
+- [OFFSITE.md](OFFSITE.md) keeping a copy away from the building
+- [SECURITY.md](SECURITY.md) threat model and reporting
+- [CHANGELOG.md](CHANGELOG.md) release history
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for full text.
-
-**Changelog:** [CHANGELOG.md](CHANGELOG.md)
-
----
-
-*GhostBackup — Silent. Secure. Auditable.*
+MIT. See [LICENSE](LICENSE).
