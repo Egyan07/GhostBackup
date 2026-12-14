@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import Icon from "./Icon";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -39,7 +40,14 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
             padding: 32,
           }}
         >
-          <div style={{ fontSize: 32 }}>✖</div>
+          <span
+            className="alert-icon"
+            aria-label="Error"
+            role="img"
+            style={{ color: "var(--bad)" }}
+          >
+            <Icon name="alert" size={26} />
+          </span>
           <div style={{ fontSize: 16, fontWeight: 700 }}>Something went wrong</div>
           <div
             style={{
@@ -98,7 +106,14 @@ export class PageErrorBoundary extends Component<PageErrorBoundaryProps, ErrorBo
             padding: 32,
           }}
         >
-          <div style={{ fontSize: 28 }}>&#x26A0;</div>
+          <span
+            className="alert-icon"
+            aria-label="Warning"
+            role="img"
+            style={{ color: "var(--warn)" }}
+          >
+            <Icon name="alert" size={22} />
+          </span>
           <div style={{ fontSize: 15, fontWeight: 700 }}>
             {this.props.pageName || "Page"} failed to load
           </div>

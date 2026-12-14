@@ -86,7 +86,7 @@ function BackendProvider() {
   return (
     <div className="splash">
       <div className="logo">GhostBackup</div>
-      <div className="sub">Red Parrot Accounting</div>
+      <div className="sub">Local encrypted backup</div>
       {state === "loading" && (
         <div className="status">
           <span className="dot" />
@@ -94,12 +94,11 @@ function BackendProvider() {
         </div>
       )}
       {state === "crashed" && (
-        <div className="error">
-          ✕ The backup service stopped unexpectedly (exit code: {crashCode}).
-          <br />
-          <br />
-          Check that Python 3.10+ is installed and run:
-          <br />
+        <div className="error" role="alert">
+          <div>The backup service stopped unexpectedly (exit code: {crashCode}).</div>
+          <div style={{ marginTop: 8 }}>
+            Check that Python 3.10 or newer is installed, then run:
+          </div>
           <code>pip install -r backend/requirements.txt</code>
         </div>
       )}

@@ -54,7 +54,7 @@ describe("BackupConfig", () => {
 
     render(<BackupConfig />);
 
-    fireEvent.click(await screen.findByText("+ Add Folder"));
+    fireEvent.click(await screen.findByRole("button", { name: /add folder/i }));
     fireEvent.change(screen.getByPlaceholderText("e.g. Client Documents"), {
       target: { value: "Clients" },
     });

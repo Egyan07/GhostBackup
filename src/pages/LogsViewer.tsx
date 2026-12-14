@@ -3,7 +3,16 @@ import api from "../api-client";
 import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
+import Icon from "../components/Icon";
 import type { RunSummary, LogEntry } from "../types";
+
+const LEVELS = ["ALL", "INFO", "WARN", "ERROR"];
+
+const LEVEL_TONE: Record<string, string> = {
+  INFO: "text-secondary",
+  WARN: "text-amber",
+  ERROR: "text-red",
+};
 
 export default function LogsViewer() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -40,12 +49,6 @@ export default function LogsViewer() {
     ? logs.filter((l) => l.message?.toLowerCase().includes(search.toLowerCase()))
     : logs;
 
-  const lvlColor: Record<string, string> = {
-    INFO: "var(--text-secondary)",
-    WARN: "var(--amber)",
-    ERROR: "var(--red)",
-  };
-
   const exportCsv = () => {
     const escape = (v: unknown) => {
       let s = String(v ?? "").replace(/"/g, '""');
@@ -66,123 +69,123 @@ export default function LogsViewer() {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
 
+  const summary = rd
+    ? [
+        { k: "Transferred", v: rd.files_transferred },
+        { k: "Failed", v: rd.files_failed },
+        { k: "Duration", v: rd.duration_human },
+        { k: "Data", v: rd.bytes_human },
+        { k: "Status", v: <StatusPill status={rd.status} /> },
+        { k: "Run ID", v: `#${rd.id}` },
+      ]
+    : [];
+
   return (
-    <div className="grid-2-1" style={{ gap: 16, alignItems: "start" }}>
-      <div>
+    <div className="grid-2-1" style={{ alignItems: "start" }}>
+      <div className="flex flex-col gap-16 min-w-0">
         <ErrBanner error={error} onDismiss={() => setError(null)} />
-        <div className="card mb-16">
-          <div className="flex items-center gap-10 mb-12" style={{ flexWrap: "wrap" }}>
-            <div className="card-title" style={{ marginBottom: 0, flex: 1 }}>
+
+        <section className="card">
+          <div className="card-head">
+            <div className="card-title">
               {sel ? `Run #${sel.id} · ${sel.started_at?.slice(0, 10)}` : "Select a run"}
             </div>
-            <div className="flex gap-6">
-              {["ALL", "INFO", "WARN", "ERROR"].map((f) => (
-                <button
-                  key={f}
-                  className={`btn btn-sm ${filter === f ? "btn-primary" : "btn-ghost"}`}
-                  onClick={() => setFilter(f)}
-                >
-                  {f}
-                </button>
-              ))}
+            <div className="log-tools">
+              <div className="seg" role="group" aria-label="Filter by level">
+                {LEVELS.map((f) => (
+                  <button
+                    key={f}
+                    className={`seg-btn ${filter === f ? "is-active" : ""}`}
+                    aria-pressed={filter === f}
+                    onClick={() => setFilter(f)}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
               <button className="btn btn-secondary btn-sm" onClick={exportCsv} disabled={!sel}>
+                <Icon name="download" size={12} />
                 Export
               </button>
             </div>
           </div>
-          <input
-            className="fi mb-12"
-            placeholder="Search logs…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ marginBottom: 12 }}
-          />
+
+          <div className="log-search">
+            <Icon name="search" size={14} />
+            <input
+              className="log-search-input"
+              placeholder="Search logs…"
+              aria-label="Search logs"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+
           <div className="scroll-panel">
             {!sel ? (
-              <div className="empty" style={{ padding: "24px 0" }}>
-                <div className="empty-icon">📋</div>Select a run from the right panel
+              <div className="empty">
+                <div className="empty-icon">No run selected</div>
+                Select a run from the right panel
               </div>
             ) : filtered.length === 0 ? (
-              <div className="empty" style={{ padding: "24px 0" }}>
-                <div className="empty-icon">🔍</div>No logs found
+              <div className="empty">
+                <div className="empty-icon">No matching entries</div>
+                No logs found
               </div>
             ) : (
-              <table className="table">
+              <table className="table log-table">
                 <thead>
                   <tr>
-                    <th style={{ width: 80 }}>Time</th>
-                    <th style={{ width: 60 }}>Level</th>
+                    <th style={{ width: 76 }}>Time</th>
+                    <th style={{ width: 64 }}>Level</th>
                     <th>Message</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filtered.map((l, i) => (
                     <tr key={i}>
-                      <td className="mono text-tertiary" style={{ fontSize: 11 }}>
-                        {l.logged_at?.slice(11, 19)}
+                      <td className="mono text-tertiary">{l.logged_at?.slice(11, 19)}</td>
+                      <td>
+                        <span className={`log-level ${LEVEL_TONE[l.level] || "text-secondary"}`}>
+                          {l.level}
+                        </span>
                       </td>
-                      <td
-                        style={{
-                          color: lvlColor[l.level] || "var(--text-secondary)",
-                          fontWeight: 600,
-                          fontSize: 11,
-                        }}
-                      >
-                        {l.level}
-                      </td>
-                      <td
-                        style={{
-                          color: lvlColor[l.level] || "var(--text-secondary)",
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 12,
-                        }}
-                      >
-                        {l.message}
-                      </td>
+                      <td className="mono log-message">{l.message}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
           </div>
-        </div>
+        </section>
 
         {rd && (
-          <div className="card">
-            <div className="card-title">Run Summary</div>
-            <div className="grid-3" style={{ gap: 10 }}>
-              {[
-                { k: "Transferred", v: rd.files_transferred },
-                { k: "Failed", v: rd.files_failed },
-                { k: "Duration", v: rd.duration_human },
-                { k: "Data", v: rd.bytes_human },
-                { k: "Status", v: <StatusPill status={rd.status} /> },
-                { k: "Run ID", v: `#${rd.id}` },
-              ].map((s) => (
-                <div
-                  key={s.k}
-                  style={{
-                    padding: "10px 12px",
-                    background: "var(--bg-raised)",
-                    borderRadius: "var(--r-md)",
-                  }}
-                >
-                  <div className="text-xs text-tertiary mb-4">{s.k}</div>
-                  <div style={{ fontWeight: 700, fontSize: 16 }}>{s.v}</div>
+          <section className="card">
+            <div className="card-head">
+              <div className="card-title">Run Summary</div>
+            </div>
+            <div className="mini-register">
+              {summary.map((s) => (
+                <div className="mini-cell" key={s.k}>
+                  <div className="register-label">{s.k}</div>
+                  <div className="mini-value">{s.v}</div>
                 </div>
               ))}
             </div>
-          </div>
+          </section>
         )}
       </div>
 
-      <div className="card" style={{ position: "sticky", top: 0 }}>
-        <div className="card-title">Run History</div>
+      <aside className="card run-index">
+        <div className="card-head">
+          <div className="card-title">Run History</div>
+        </div>
         {loading ? (
           <LoadingState />
         ) : runs.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 0" }}>
-            <div className="empty-icon">📅</div>No runs yet
+          <div className="empty">
+            <div className="empty-icon">No runs recorded</div>
+            No runs yet
           </div>
         ) : (
           <div className="scroll-panel">
@@ -191,9 +194,17 @@ export default function LogsViewer() {
                 key={r.id}
                 className={`run-item ${sel?.id === r.id ? "selected" : ""}`}
                 onClick={() => setSel(r)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSel(r);
+                  }
+                }}
               >
                 <div className="flex justify-between items-center mb-4">
-                  <span style={{ fontWeight: 600, fontSize: 13 }}>Run #{r.id}</span>
+                  <span className="semibold text-primary">Run #{r.id}</span>
                   <StatusPill status={r.status} />
                 </div>
                 <div className="text-xs text-tertiary mono">
@@ -206,7 +217,7 @@ export default function LogsViewer() {
             ))}
           </div>
         )}
-      </div>
+      </aside>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import api from "../api-client";
 import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
+import Icon from "../components/Icon";
 import type { RunSummary, RestoreResult } from "../types";
 
 export default function RestoreUI() {
@@ -78,9 +79,11 @@ export default function RestoreUI() {
   const libs = Object.keys(sel?.folder_summary || sel?.library_summary || {});
 
   return (
-    <div>
-      <div className="alert alert-warn mb-16">
-        <span className="alert-icon">⚠</span>
+    <div className="flex flex-col gap-16">
+      <div className="alert alert-warn">
+        <span className="alert-icon" aria-label="Warning" role="img">
+          <Icon name="alert" size={15} />
+        </span>
         <span>
           Restored files are copied back to the path you choose below. Original source folders are
           not modified.
@@ -88,95 +91,135 @@ export default function RestoreUI() {
       </div>
       <ErrBanner error={error} onDismiss={() => setError(null)} />
 
-      <div className="grid-2 mb-16">
-        <div className="card">
-          <div className="card-title">Select Backup Date</div>
-          {loading ? (
-            <LoadingState />
-          ) : runs.length === 0 ? (
-            <div className="empty">
-              <div className="empty-icon">📅</div>No successful backups yet
-            </div>
-          ) : (
-            <div className="scroll-panel">
-              {runs.map((r) => (
-                <div
-                  key={r.id}
-                  className={`run-item ${sel?.id === r.id ? "selected" : ""}`}
-                  onClick={() => selectRun(r)}
-                >
-                  <div className="flex justify-between items-center mb-4">
-                    <span style={{ fontWeight: 600 }}>
-                      Run #{r.id} · {r.started_at?.slice(0, 10)}
-                    </span>
-                    <StatusPill status={r.status} />
-                  </div>
-                  <div className="text-xs text-tertiary mono">
-                    {r.files_transferred} files · {r.bytes_human}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+      <section className="card">
+        <div className="card-head mb-12">
+          <div className="card-title">Choose what to restore</div>
+          <span className="text-xs text-tertiary">
+            {!loading && runs.length > 0
+              ? `${runs.length} backups available`
+              : "No backup selected"}
+          </span>
         </div>
-
-        <div className="card">
-          <div className="card-title">Select Library</div>
-          {!sel ? (
-            <div className="empty" style={{ padding: "24px 0" }}>
-              <div className="empty-icon">←</div>Choose a backup date first
-            </div>
-          ) : loadingRun ? (
-            <LoadingState />
-          ) : libs.length === 0 ? (
-            <div className="empty">No library data</div>
-          ) : (
-            libs.map((name) => (
-              <div
-                key={name}
-                className={`tree-item ${selLib === name ? "selected" : ""}`}
-                onClick={() => setSelLib(selLib === name ? null : name)}
-              >
-                <span>📁</span>
-                <span style={{ flex: 1, fontWeight: 500 }}>{name}</span>
-                <span className="text-xs text-tertiary">
-                  {(sel.folder_summary || sel.library_summary)?.[name]?.files_transferred || 0}{" "}
-                  files
-                </span>
+        <div className="split">
+          <div>
+            <div className="split-title">Backup date</div>
+            {loading ? (
+              <LoadingState />
+            ) : runs.length === 0 ? (
+              <div className="empty">
+                <div className="empty-icon">No backups to restore</div>
+                No successful backups yet
               </div>
-            ))
-          )}
-        </div>
-      </div>
+            ) : (
+              <div className="scroll-panel">
+                {runs.map((r) => (
+                  <div
+                    key={r.id}
+                    className={`run-item ${sel?.id === r.id ? "selected" : ""}`}
+                    onClick={() => selectRun(r)}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={sel?.id === r.id}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        selectRun(r);
+                      }
+                    }}
+                  >
+                    <div className="flex justify-between items-center mb-4">
+                      <span className="semibold text-primary">
+                        Run #{r.id} · {r.started_at?.slice(0, 10)}
+                      </span>
+                      <StatusPill status={r.status} />
+                    </div>
+                    <div className="text-xs text-tertiary mono">
+                      {r.files_transferred} files · {r.bytes_human}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-      <div className="card">
-        <div className="card-title">Restore Options</div>
-        <div className="grid-2 mb-16" style={{ gap: 12 }}>
+          <div>
+            <div className="split-title">Library{selLib ? `: ${selLib}` : ""}</div>
+            {!sel ? (
+              <div className="empty">
+                <div className="empty-icon">No backup selected</div>
+                Choose a backup date first
+              </div>
+            ) : loadingRun ? (
+              <LoadingState />
+            ) : libs.length === 0 ? (
+              <div className="empty">No library data</div>
+            ) : (
+              <div className="panel-block">
+                {libs.map((name) => (
+                  <div
+                    key={name}
+                    className={`tree-item ${selLib === name ? "selected" : ""}`}
+                    onClick={() => setSelLib(selLib === name ? null : name)}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={selLib === name}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelLib(selLib === name ? null : name);
+                      }
+                    }}
+                  >
+                    <Icon name="folder" size={15} className="text-tertiary" />
+                    <span className="flex-1 semibold text-primary">{name}</span>
+                    <span className="text-xs text-tertiary mono">
+                      {(sel.folder_summary || sel.library_summary)?.[name]?.files_transferred || 0}{" "}
+                      files
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <div className="card-title">Restore Options</div>
+        </div>
+
+        <div className="panel-block grid-2" style={{ gap: 16 }}>
           <div className="fg" style={{ marginBottom: 0 }}>
-            <label className="input-label">Destination path</label>
+            <label className="input-label" htmlFor="restore-dest">
+              Destination path
+            </label>
             <div className="flex gap-8">
-              <input className="fi flex-1" value={dest} onChange={(e) => setDest(e.target.value)} />
+              <input
+                id="restore-dest"
+                className="fi flex-1 mono"
+                value={dest}
+                onChange={(e) => setDest(e.target.value)}
+              />
               <button className="btn btn-secondary btn-sm" onClick={pickFolder}>
                 Browse
               </button>
             </div>
           </div>
           <div className="fg" style={{ marginBottom: 0 }}>
-            <label className="input-label">Selected library</label>
-            <input
-              className="fi"
-              value={selLib || "None selected"}
-              readOnly
-              style={{ color: "var(--text-tertiary)" }}
-            />
+            <label className="input-label" htmlFor="restore-lib">
+              Selected library
+            </label>
+            <input id="restore-lib" className="fi" value={selLib || "None selected"} readOnly />
           </div>
         </div>
 
-        <div className="flex items-center gap-12 mb-16">
-          <label className="toggle" style={{ cursor: "pointer" }}>
+        <div className="dry-run-row">
+          <label className="toggle">
             <input
               type="checkbox"
               checked={dry}
+              aria-label="Dry-run mode"
               onChange={(e) => {
                 setDry(e.target.checked);
                 setResult(null);
@@ -186,23 +229,25 @@ export default function RestoreUI() {
             <span className="toggle-thumb" />
           </label>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>
+            <div className="text-primary semibold">
               Dry-run mode{" "}
-              <span style={{ color: dry ? "var(--green)" : "var(--red)", fontSize: 11 }}>
+              <span className={dry ? "text-green" : "text-red"}>
                 {dry ? "(enabled)" : "(disabled)"}
               </span>
             </div>
             <div className="text-xs text-tertiary">
               {dry
-                ? "Preview only — no files will be written"
-                : "Files will be written to the destination path"}
+                ? "Preview only. No files will be written."
+                : "Files will be written to the destination path."}
             </div>
           </div>
         </div>
 
         {!dry && (
           <div className="alert alert-warn mb-12">
-            <span className="alert-icon">⚠</span>
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
             <span>
               Dry-run is off. Files will be written to <strong>{dest}</strong>.
             </span>
@@ -210,59 +255,23 @@ export default function RestoreUI() {
         )}
 
         {result && (
-          <div style={{ marginBottom: 12 }}>
-            <div className="alert alert-ok mb-8">
-              <span className="alert-icon">✓</span>
+          <div className="restore-result">
+            <div className="alert alert-ok">
+              <span className="alert-icon" aria-label="Success" role="img">
+                <Icon name="check" size={15} />
+              </span>
               <span>
                 {result.dry_run
-                  ? `Dry-run complete — ${result.files_to_restore} files would be restored to ${result.destination}`
-                  : `✓ Restore complete — ${result.files_count} files written to ${result.destination}`}
+                  ? `Dry-run complete. ${result.files_to_restore} files would be restored to ${result.destination}`
+                  : `Restore complete. ${result.files_count} files written to ${result.destination}`}
               </span>
             </div>
             {result.dry_run && result.files && result.files.length > 0 && (
-              <div
-                style={{
-                  maxHeight: 220,
-                  overflowY: "auto",
-                  border: "1px solid var(--border-subtle)",
-                  borderRadius: "var(--r-md)",
-                  background: "var(--bg-raised)",
-                }}
-              >
+              <div className="preview-list">
                 {result.files.map((f, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: "6px 12px",
-                      borderBottom:
-                        i < (result.files?.length ?? 0) - 1
-                          ? "1px solid var(--border-subtle)"
-                          : "none",
-                      fontSize: 12,
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        color: "var(--text-primary)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                        flex: 1,
-                      }}
-                    >
-                      {f.name}
-                    </span>
-                    <span
-                      style={{
-                        color: "var(--text-tertiary)",
-                        marginLeft: 12,
-                        whiteSpace: "nowrap",
-                      }}
-                    >
+                  <div className="preview-row" key={i}>
+                    <span className="mono text-primary preview-name">{f.name}</span>
+                    <span className="mono text-xs text-tertiary">
                       {f.size > 0 ? (f.size / 1048576).toFixed(2) + " MB" : "0 MB"}
                     </span>
                   </div>
@@ -272,14 +281,16 @@ export default function RestoreUI() {
           </div>
         )}
 
-        <button
-          className={`btn ${dry ? "btn-secondary" : "btn-primary"}`}
-          onClick={doRestore}
-          disabled={restoring || !sel || !selLib}
-        >
-          {restoring ? "Running…" : dry ? "Run Dry-Run Preview" : "Restore Files"}
-        </button>
-      </div>
+        <div className="restore-actions">
+          <button
+            className={`btn ${dry ? "btn-secondary" : "btn-primary"}`}
+            onClick={doRestore}
+            disabled={restoring || !sel || !selLib}
+          >
+            {restoring ? "Running…" : dry ? "Run Dry-Run Preview" : "Restore Files"}
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

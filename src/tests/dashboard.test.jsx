@@ -235,9 +235,9 @@ describe("Dashboard — next scheduled run", () => {
     await waitFor(() => expect(screen.getByTestId("countdown").textContent).toBe("Daily"));
   });
 
-  it("renders 'Next Scheduled Run' card title", async () => {
+  it("renders the next scheduled run label", async () => {
     render(<Dashboard />);
-    await waitFor(() => expect(screen.getByText("Next Scheduled Run")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Next scheduled run")).toBeTruthy());
   });
 });
 

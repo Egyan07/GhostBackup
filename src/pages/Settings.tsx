@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import api from "../api-client";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
+import Icon from "../components/Icon";
 import type { BackupConfig, SsdStorage, WatcherStatus, DrillStatus, HealthData } from "../types";
 
 function KeyRotationModal({
@@ -26,7 +27,8 @@ function KeyRotationModal({
     <div className="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="kr-title">
       <div className="modal-box">
         <div id="kr-title" className="modal-title modal-title-danger">
-          ⚠ Confirm Key Rotation
+          <Icon name="alert" size={16} />
+          Confirm Key Rotation
         </div>
         <p className="text-sm text-secondary" style={{ lineHeight: 1.6, marginBottom: 16 }}>
           A new encryption key has been generated. Before you continue:
@@ -117,22 +119,18 @@ export default function Settings() {
 
       {/* SSD Health */}
       <div className="card">
-        <div
-          className="card-title"
-          style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}
-        >
-          <span>💾</span> SSD Health & Status
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={refreshSsd}
-            style={{ marginLeft: "auto", fontSize: 12 }}
-          >
-            ↺ Refresh
+        <div className="card-head" style={{ marginBottom: 16 }}>
+          <div className="card-title">SSD health & status</div>
+          <button className="btn btn-ghost btn-sm" onClick={refreshSsd}>
+            <Icon name="refresh" size={12} />
+            Refresh
           </button>
         </div>
         {!ssdStatus || ssdStatus.status !== "ok" ? (
           <div className="alert alert-error">
-            <span className="alert-icon">⚠</span>
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
             <div>
               <div style={{ fontWeight: 600, marginBottom: 3 }}>SSD Unavailable</div>
               <div style={{ fontSize: 12 }}>
@@ -193,7 +191,9 @@ export default function Settings() {
             </div>
             {(ssdStatus.available_gb ?? 0) < 10 && (
               <div className="alert alert-warn mt-12">
-                <span className="alert-icon">⚠</span>
+                <span className="alert-icon" aria-label="Warning" role="img">
+                  <Icon name="alert" size={15} />
+                </span>
                 <span>
                   Less than 10 GB free on backup drive. Consider pruning old backups or freeing
                   space.
@@ -206,20 +206,14 @@ export default function Settings() {
 
       {/* Real-Time Watcher */}
       <div className="card">
-        <div
-          className="card-title"
-          style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16 }}
-        >
-          <span>👁</span> Real-Time File Watcher
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={refreshWatcher}
-            style={{ marginLeft: "auto", fontSize: 12 }}
-          >
-            ↺ Refresh
+        <div className="card-head mb-12">
+          <div className="card-title">Real-time file watcher</div>
+          <button className="btn btn-ghost btn-sm" onClick={refreshWatcher}>
+            <Icon name="refresh" size={12} />
+            Refresh
           </button>
         </div>
-        <div className="text-sm text-secondary mb-16" style={{ lineHeight: 1.6 }}>
+        <div className="text-sm text-secondary mb-16 measure">
           When enabled, GhostBackup watches your source folders for changes and triggers an
           incremental backup automatically. Changes are debounced for{" "}
           <strong>{watcherStatus?.debounce_seconds ?? 15}s</strong> of silence before a backup
@@ -228,7 +222,8 @@ export default function Settings() {
         </div>
         <div className="flex items-center gap-12 mb-16">
           <span className={`pill ${watcherStatus?.running ? "pill-success" : "pill-idle"}`}>
-            {watcherStatus?.running ? "● Watching" : "○ Stopped"}
+            <span className="pill-dot" />
+            {watcherStatus?.running ? "Watching" : "Stopped"}
           </span>
           {watcherStatus?.running ? (
             <button
@@ -307,9 +302,7 @@ export default function Settings() {
                   {s.path}
                 </span>
                 {(s.pending_changes ?? 0) > 0 && (
-                  <span style={{ color: "var(--amber)", fontWeight: 600 }}>
-                    ⏳ {s.pending_changes} pending
-                  </span>
+                  <span className="text-amber semibold">{s.pending_changes} pending</span>
                 )}
                 {s.last_triggered && (
                   <span className="text-tertiary">Last triggered: {s.last_triggered}</span>
@@ -454,7 +447,9 @@ export default function Settings() {
           ))}
         </div>
         <div className="alert alert-info mb-12">
-          <span className="alert-icon">🔒</span>
+          <span className="alert-icon" aria-label="Protected" role="img">
+            <Icon name="shield" size={15} />
+          </span>
           <span>
             Backups within the <strong>{cfg?.retention?.guard_days || 7}-day</strong> safety window
             are never pruned automatically.
@@ -510,10 +505,10 @@ export default function Settings() {
 
       {/* Verify Integrity */}
       <div className="card">
-        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span>🔍</span> Verify Integrity
+        <div className="card-head mb-12">
+          <div className="card-title">Verify integrity</div>
         </div>
-        <div className="text-sm text-secondary mb-12">
+        <div className="text-sm text-secondary mb-12 measure">
           Re-hashes all backup files and checks them against the manifest. Run monthly to catch
           silent SSD corruption.
         </div>
@@ -595,7 +590,9 @@ export default function Settings() {
         )}
         {drillStatus?.overdue && (
           <div className="alert alert-warn">
-            <span className="alert-icon">⚠</span>
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
             <span>
               Restore drill overdue — last completed {drillStatus.days_since_last} days ago. Run a
               test restore from the Restore page.
@@ -606,10 +603,13 @@ export default function Settings() {
 
       {/* Encryption */}
       <div className="card">
-        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span>🔑</span> Encryption
+        <div className="card-head mb-12">
+          <div className="card-title">Encryption</div>
+          <span className={`pill ${cfg?.encryption_active ? "pill-success" : "pill-idle"}`}>
+            {cfg?.encryption_active ? "AES-256-GCM" : "Off"}
+          </span>
         </div>
-        <div className="text-sm text-secondary mb-16" style={{ lineHeight: 1.6 }}>
+        <div className="text-sm text-secondary mb-16 measure">
           GhostBackup encrypts all backup files with AES-256-GCM (streaming). The key lives
           exclusively in
           <code
@@ -637,7 +637,9 @@ export default function Settings() {
           )}
           {!cfg?.encryption_active && (
             <div className="alert alert-warn" style={{ flex: 1, marginBottom: 0 }}>
-              <span className="alert-icon">⚠</span>
+              <span className="alert-icon" aria-label="Warning" role="img">
+                <Icon name="alert" size={15} />
+              </span>
               <span>
                 No encryption key found in environment. Set{" "}
                 <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
@@ -650,7 +652,9 @@ export default function Settings() {
           )}
           {cfg?.encryption_active && !cfg?.hkdf_salt_active && (
             <div className="alert alert-warn" style={{ flex: 1, marginBottom: 0 }}>
-              <span className="alert-icon">⚠</span>
+              <span className="alert-icon" aria-label="Warning" role="img">
+                <Icon name="alert" size={15} />
+              </span>
               <span>
                 No per-installation salt set. Add{" "}
                 <code style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>

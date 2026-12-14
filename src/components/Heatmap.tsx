@@ -6,7 +6,7 @@ interface HeatmapProps {
 
 export default function Heatmap({ runs }: HeatmapProps) {
   return (
-    <div className="heatmap">
+    <div className="heatmap" role="img" aria-label="Backup run history, last 30 days">
       {runs.map((r) => (
         <div
           key={r.id}

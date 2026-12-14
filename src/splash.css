@@ -7,64 +7,90 @@
 }
 
 body.splash-active {
-  background: #0d0f12;
   display: flex;
   align-items: center;
   justify-content: center;
   height: 100vh;
-  font-family: monospace;
-  color: #e8eaf0;
+  background: var(--paper, #e7e9e3);
+  color: var(--ink, #16201c);
+  font-family: var(--font-sans, "Archivo", sans-serif);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
 }
 
 .splash {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  padding: 0 32px;
   text-align: center;
 }
 
 .logo {
-  font-size: 32px;
-  font-weight: 800;
-  color: #00e5cc;
-  letter-spacing: -1px;
-  font-family: "Syne", sans-serif;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--ink, #16201c);
 }
 
 .sub {
-  font-size: 11px;
-  color: #555;
-  letter-spacing: 3px;
-  text-transform: uppercase;
   margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule, #d5d9cf);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  color: var(--ink-3, #6b776f);
 }
 
 .status {
-  font-size: 11px;
-  color: #8892a4;
-  margin-top: 32px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 34px;
+  font-size: 12px;
+  color: var(--ink-2, #54615b);
 }
 
 .dot {
-  display: inline-block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #00e5cc;
-  margin-right: 6px;
-  animation: blink 1s infinite;
+  background: var(--ok, #22684a);
+  animation: splash-pulse 1.6s ease-in-out infinite;
 }
 
-@keyframes blink {
+@keyframes splash-pulse {
   0%,
   100% {
-    opacity: 1;
+    opacity: 0.25;
   }
   50% {
-    opacity: 0.2;
+    opacity: 1;
   }
 }
 
 .error {
-  color: #ff4757;
-  margin-top: 16px;
+  max-width: 420px;
+  margin-top: 22px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--bad, #a02c25) 32%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--bad, #a02c25) 8%, transparent);
+  color: var(--ink, #16201c);
   font-size: 12px;
-  max-width: 400px;
+  line-height: 1.55;
+  text-align: left;
+}
+
+.error code {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 6px;
+  border: 1px solid var(--rule, #d5d9cf);
+  border-radius: 2px;
+  background: var(--sheet, #f9faf6);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--ink-2, #54615b);
 }

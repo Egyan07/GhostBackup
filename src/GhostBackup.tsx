@@ -7,16 +7,24 @@ import BackupConfig from "./pages/BackupConfig";
 import RestoreUI from "./pages/RestoreUI";
 import Settings from "./pages/Settings";
 import api from "./api-client";
+import Icon, { LogoMark, type IconName } from "./components/Icon";
 import { PageErrorBoundary } from "./components/ErrorBoundary";
-import type { NavItem, HealthData } from "./types";
+import type { HealthData } from "./types";
 
-const NAV: NavItem[] = [
-  { id: "dashboard", label: "Dashboard", icon: "⊞", sec: "Monitor" },
-  { id: "liverun", label: "Live Run", icon: "▶", sec: "Monitor" },
-  { id: "logs", label: "Logs", icon: "≡", sec: "Monitor" },
-  { id: "config", label: "Backup Config", icon: "⚙", sec: "Configure" },
-  { id: "restore", label: "Restore", icon: "↩", sec: "Configure" },
-  { id: "settings", label: "Settings", icon: "◈", sec: "Configure" },
+interface NavEntry {
+  id: string;
+  label: string;
+  icon: IconName;
+  sec: string;
+}
+
+const NAV: NavEntry[] = [
+  { id: "dashboard", label: "Dashboard", icon: "dashboard", sec: "Monitor" },
+  { id: "liverun", label: "Live Run", icon: "play", sec: "Monitor" },
+  { id: "logs", label: "Logs", icon: "logs", sec: "Monitor" },
+  { id: "config", label: "Backup Config", icon: "config", sec: "Configure" },
+  { id: "restore", label: "Restore", icon: "restore", sec: "Configure" },
+  { id: "settings", label: "Settings", icon: "settings", sec: "Configure" },
 ];
 
 const PAGE_TITLES: Record<string, string> = {
@@ -47,8 +55,12 @@ function PageView({ screen }: { screen: string }) {
 }
 
 function formatNextRun(health: HealthData | null): string {
-  if (!health?.next_run) return "—";
-  return new Date(health.next_run).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (!health?.next_run) return "--:--";
+  return new Date(health.next_run).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 export default function App() {
@@ -57,7 +69,7 @@ export default function App() {
   const [clock, setClock] = useState("");
   const [appVersion, setAppVersion] = useState("v3.0.0");
   const [appAuthor, setAppAuthor] = useState("");
-  const [theme, setTheme] = useState(() => localStorage.getItem("gb-theme") || "dark");
+  const [theme, setTheme] = useState(() => localStorage.getItem("gb-theme") || "light");
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -111,26 +123,25 @@ export default function App() {
       ? "status-dot"
       : "status-dot idle"
     : "status-dot err";
+  const schedulerLabel = health
+    ? health.scheduler_running
+      ? "Scheduler running"
+      : "Scheduler paused"
+    : "Connecting";
 
   return (
     <div className="app">
-      <div className="sidebar">
+      <nav className="sidebar" aria-label="Sections">
         <div className="sidebar-logo">
-          <div className="logo-icon">👻</div>
+          <LogoMark size={28} />
           <div className="logo-name">GhostBackup</div>
-          <div className="logo-org">Red Parrot Accounting</div>
+          <span className="sr-only">Local encrypted backup</span>
         </div>
 
         <div className="sidebar-status">
           <div className="status-row">
             <div className={dotCls} />
-            <span>
-              {health
-                ? health.scheduler_running
-                  ? "Scheduler running"
-                  : "Scheduler paused"
-                : "Connecting…"}
-            </span>
+            <span>{schedulerLabel}</span>
           </div>
         </div>
 
@@ -145,12 +156,18 @@ export default function App() {
                   onClick={() => setScreen(n.id)}
                   role="button"
                   tabIndex={0}
+                  aria-current={screen === n.id ? "page" : undefined}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") setScreen(n.id);
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setScreen(n.id);
+                    }
                   }}
                 >
-                  <span className="nav-icon">{n.icon}</span>
-                  {n.label}
+                  <span className="nav-icon">
+                    <Icon name={n.icon} size={16} />
+                  </span>
+                  <span>{n.label}</span>
                 </div>
               ))}
             </div>
@@ -159,30 +176,32 @@ export default function App() {
 
         <div className="sidebar-footer">
           <span className="version-chip">{appVersion}</span>
-          {appAuthor && <span style={{ flex: 1 }}>{appAuthor}</span>}
+          {appAuthor && <span>{appAuthor}</span>}
         </div>
-      </div>
+      </nav>
 
       <div className="main">
-        <div className="topbar">
+        <header className="topbar">
           <div className="topbar-title">{PAGE_TITLES[screen]}</div>
           <div className="topbar-meta">
+            <div className="meta-item">
+              Next run<span className="mono">{formatNextRun(health)}</span>
+            </div>
             <div className="meta-badge">
-              <span className="dot" />
+              <Icon name="clock" size={13} />
               {clock}
             </div>
-            <div className="meta-badge">Next run: {formatNextRun(health)}</div>
             <button
-              className="btn btn-sm"
+              className="icon-btn"
               onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-              title="Toggle theme"
-              style={{ fontSize: 16, padding: "4px 8px" }}
+              aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"}
+              title={theme === "dark" ? "Use light theme" : "Use dark theme"}
             >
-              {theme === "dark" ? "☀️" : "🌙"}
+              <Icon name={theme === "dark" ? "sun" : "moon"} size={15} />
             </button>
             <AlertBell />
           </div>
-        </div>
+        </header>
         <div className="content">
           <PageView screen={screen} />
         </div>

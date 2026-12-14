@@ -2,7 +2,16 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import api from "../api-client";
 import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
+import Icon from "../components/Icon";
 import type { RunStatus } from "../types";
+
+/** Written volume, sized to the unit where the number is readable at a glance. */
+function humanBytes(bytes?: number): string {
+  if (!bytes) return "—";
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
 
 export default function LiveRun() {
   const [status, setStatus] = useState<RunStatus | null>(null);
@@ -78,194 +87,149 @@ export default function LiveRun() {
     return `${Math.floor(s / 60)}m ${s % 60}s elapsed`;
   })();
 
+  const stats = [
+    { label: "Files Transferred", value: status?.files_transferred ?? "—" },
+    { label: "Files Failed", value: status?.files_failed ?? "—" },
+    { label: "Data Written", value: humanBytes(status?.bytes_transferred) },
+    { label: "Run Status", value: <StatusPill status={status?.status || "idle"} /> },
+  ];
+
   return (
-    <div>
+    <div className="flex flex-col gap-16">
       <ErrBanner error={error} onDismiss={() => setError(null)} />
 
-      <div className="card mb-16">
-        <div className="flex justify-between items-center mb-16">
-          <div>
-            <div className="card-title" style={{ marginBottom: 4 }}>
+      <section className="card run-head">
+        <div className="run-head-top">
+          <div className="run-head-main">
+            <div className="card-title" style={{ marginBottom: 8 }}>
               Overall Progress
             </div>
-            <div
-              style={{
-                fontSize: 42,
-                fontWeight: 800,
-                letterSpacing: -2,
-                lineHeight: 1,
-                color: "var(--text-primary)",
-              }}
-            >
+            <div className="run-figure">
               {pct.toFixed(0)}
-              <span
-                style={{
-                  fontSize: 20,
-                  color: "var(--text-tertiary)",
-                  letterSpacing: 0,
-                  marginLeft: 2,
-                }}
-              >
-                %
-              </span>
+              <span className="run-figure-unit">%</span>
+            </div>
+            <div className="run-head-meta">
+              <StatusPill status={status?.status || "idle"} />
+              {elapsed && <span className="mono text-xs text-tertiary">{elapsed}</span>}
+              {isRunning && (
+                <span className="mono text-xs text-tertiary">
+                  {status.files_transferred} transferred
+                  {status.files_failed > 0 ? (
+                    <span className="text-red"> · {status.files_failed} errors</span>
+                  ) : (
+                    " · 0 errors"
+                  )}
+                </span>
+              )}
             </div>
           </div>
-          <div style={{ textAlign: "right" }}>
-            <StatusPill status={status?.status || "idle"} />
-            {elapsed && <div className="text-xs text-tertiary mt-4">{elapsed}</div>}
-            {isRunning && (
-              <div className="text-xs text-tertiary mt-4 mono">
-                {status.files_transferred} transferred ·{" "}
-                {status.files_failed > 0 ? (
-                  <span className="text-red">{status.files_failed} errors</span>
-                ) : (
-                  "0 errors"
-                )}
-              </div>
+
+          <div className="run-actions">
+            {!isRunning ? (
+              <>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => startRun(false)}
+                  disabled={starting}
+                >
+                  {starting ? (
+                    "Starting…"
+                  ) : (
+                    <>
+                      <Icon name="play" size={12} />
+                      Run Incremental
+                    </>
+                  )}
+                </button>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => startRun(true)}
+                  disabled={starting}
+                >
+                  Run Full Backup
+                </button>
+              </>
+            ) : (
+              <button className="btn btn-danger" onClick={stopRun} disabled={stopping}>
+                {stopping ? "Stopping…" : "Stop"}
+              </button>
             )}
           </div>
         </div>
 
-        <div className="prog-track" style={{ height: 6, marginBottom: 20 }}>
+        <div className="prog-track prog-track-lg">
           <div className="prog-fill" style={{ width: `${pct}%` }} />
         </div>
+      </section>
 
-        <div className="flex gap-10">
-          {!isRunning ? (
-            <>
-              <button
-                className="btn btn-primary"
-                onClick={() => startRun(false)}
-                disabled={starting}
-              >
-                {starting ? "Starting…" : "▶ Run Incremental"}
-              </button>
-              <button
-                className="btn btn-secondary"
-                onClick={() => startRun(true)}
-                disabled={starting}
-              >
-                ▶ Run Full Backup
-              </button>
-            </>
-          ) : (
-            <button className="btn btn-danger" onClick={stopRun} disabled={stopping}>
-              {stopping ? "Stopping…" : "■ Stop"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="grid-2 mb-16">
+      <div className="grid-2">
         <div className="card">
-          <div className="card-title">Per-Library Progress</div>
+          <div className="card-head">
+            <div className="card-title">Per-library progress</div>
+          </div>
           {Object.keys(libs).length === 0 ? (
-            <div className="empty" style={{ padding: "24px 0" }}>
-              <div className="empty-icon">📁</div>Start a backup run
+            <div className="empty">
+              <div className="empty-icon">Nothing queued</div>
+              Start a backup run
             </div>
           ) : (
-            Object.entries(libs).map(([name, lib]) => (
-              <div key={name} style={{ marginBottom: 16 }}>
-                <div className="flex justify-between text-sm mb-8">
-                  <span style={{ fontWeight: 500 }}>{name}</span>
-                  <span className="text-tertiary mono">{lib.pct || 0}%</span>
+            <div className="panel-block">
+              {Object.entries(libs).map(([name, lib]) => (
+                <div className="lib-row" key={name}>
+                  <div className="lib-row-head">
+                    <span className="lib-row-name">{name}</span>
+                    <span className="mono text-xs text-tertiary">{lib.pct || 0}%</span>
+                  </div>
+                  <div className="prog-track">
+                    <div
+                      className={`prog-fill ${lib.pct === 100 ? "success" : ""}`}
+                      style={{ width: `${lib.pct || 0}%` }}
+                    />
+                  </div>
                 </div>
-                <div className="prog-track">
-                  <div
-                    className={`prog-fill ${lib.pct === 100 ? "success" : ""}`}
-                    style={{ width: `${lib.pct || 0}%` }}
-                  />
-                </div>
-              </div>
-            ))
+              ))}
+            </div>
           )}
         </div>
 
         <div className="card">
-          <div className="card-title">Live Statistics</div>
-          {[
-            { label: "Files Transferred", value: status?.files_transferred ?? "—" },
-            { label: "Files Failed", value: status?.files_failed ?? "—" },
-            {
-              label: "Data Written",
-              value: status?.bytes_transferred
-                ? `${(status.bytes_transferred / 1024 ** 3).toFixed(2)} GB`
-                : "—",
-            },
-            { label: "Run Status", value: <StatusPill status={status?.status || "idle"} /> },
-          ].map((s) => (
-            <div
-              key={s.label}
-              className="flex justify-between items-center"
-              style={{ padding: "10px 0", borderBottom: "1px solid var(--border-subtle)" }}
-            >
-              <span className="text-secondary text-sm">{s.label}</span>
-              <span style={{ fontWeight: 600, fontSize: 14, fontFamily: "var(--font-mono)" }}>
-                {s.value}
-              </span>
-            </div>
-          ))}
+          <div className="card-head">
+            <div className="card-title">Live statistics</div>
+          </div>
+          <div>
+            {stats.map((s) => (
+              <div key={s.label} className="stat-row">
+                <span className="text-secondary text-sm">{s.label}</span>
+                <span className="stat-row-value mono">{s.value}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
 
       <div className="card">
-        <div className="card-title">Live File Feed</div>
+        <div className="card-head">
+          <div className="card-title">Live File Feed</div>
+          {isRunning && <span className="pill pill-running">Streaming</span>}
+        </div>
         <div className="scroll-panel">
           {feed.length === 0 ? (
-            <div className="empty" style={{ padding: "24px 0" }}>
-              <div className="empty-icon">📂</div>Awaiting backup activity…
+            <div className="empty">
+              <div className="empty-icon">No files yet</div>
+              Awaiting backup activity…
             </div>
           ) : (
             feed.map((f, i) => (
               <div className="feed-item" key={i}>
-                <span
-                  style={{
-                    fontSize: 10,
-                    color: "var(--text-tertiary)",
-                    width: 70,
-                    flexShrink: 0,
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
+                <span className="mono text-xs text-tertiary" style={{ width: 52 }}>
                   {f.time}
                 </span>
-                <span style={{ color: "var(--green)", fontSize: 12 }}>✓</span>
-                <span
-                  style={{
-                    flex: 1,
-                    fontSize: 12,
-                    fontFamily: "var(--font-mono)",
-                    color: "var(--text-primary)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {f.file}
+                <span className="feed-mark">
+                  <Icon name="check" size={12} />
                 </span>
-                <span
-                  style={{
-                    fontSize: 11,
-                    color: "var(--text-tertiary)",
-                    flexShrink: 0,
-                    fontFamily: "var(--font-mono)",
-                  }}
-                >
-                  {f.size_mb} MB
-                </span>
-                <span
-                  style={{
-                    fontSize: 11,
-                    color: "var(--text-tertiary)",
-                    width: 110,
-                    textAlign: "right",
-                    flexShrink: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                  }}
-                >
-                  {f.library}
-                </span>
+                <span className="feed-file mono">{f.file}</span>
+                <span className="mono text-xs text-tertiary">{f.size_mb} MB</span>
+                <span className="text-xs text-tertiary feed-lib">{f.library}</span>
               </div>
             ))
           )}

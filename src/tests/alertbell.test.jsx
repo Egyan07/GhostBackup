@@ -104,7 +104,7 @@ describe("AlertBell — rendering", () => {
   it("renders the bell button", async () => {
     render(<AlertBell />);
     await waitFor(() => expect(screen.getByRole("button")).toBeTruthy());
-    expect(screen.getByText("🔔")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Alerts" })).toBeTruthy();
   });
 
   it("does not show unread badge when there are no alerts", async () => {
@@ -134,7 +134,7 @@ describe("AlertBell — panel toggle", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => expect(screen.getByText("2")).toBeTruthy());
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Alerts")).toBeTruthy());
   });
 
@@ -142,7 +142,7 @@ describe("AlertBell — panel toggle", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => {
       expect(screen.getByText("Backup completed")).toBeTruthy();
       expect(screen.getByText("SSD disconnected")).toBeTruthy();
@@ -153,7 +153,7 @@ describe("AlertBell — panel toggle", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Run #10 finished successfully")).toBeTruthy());
   });
 
@@ -161,9 +161,9 @@ describe("AlertBell — panel toggle", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Alerts")).toBeTruthy());
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.queryByText("Backup completed")).toBeNull());
   });
 
@@ -171,7 +171,7 @@ describe("AlertBell — panel toggle", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Alerts")).toBeTruthy());
     fireEvent.mouseDown(document.body);
     await waitFor(() => expect(screen.queryByText("Backup completed")).toBeNull());
@@ -185,7 +185,7 @@ describe("AlertBell — empty state", () => {
   it("shows empty state message when no active alerts", async () => {
     apiMocks.getAlerts.mockResolvedValue(EMPTY_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("No active alerts")).toBeTruthy());
   });
 
@@ -195,7 +195,7 @@ describe("AlertBell — empty state", () => {
       unread_count: 0,
     });
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("No active alerts")).toBeTruthy());
   });
 });
@@ -208,10 +208,10 @@ describe("AlertBell — dismiss single alert", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Backup completed")).toBeTruthy());
 
-    const dismissButtons = screen.getAllByText("×");
+    const dismissButtons = screen.getAllByLabelText(/^Dismiss /);
     fireEvent.click(dismissButtons[0]);
     await waitFor(() => expect(apiMocks.dismissAlert).toHaveBeenCalledWith(1));
   });
@@ -220,10 +220,10 @@ describe("AlertBell — dismiss single alert", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Backup completed")).toBeTruthy());
 
-    const dismissButtons = screen.getAllByText("×");
+    const dismissButtons = screen.getAllByLabelText(/^Dismiss /);
     fireEvent.click(dismissButtons[0]);
     await waitFor(() => expect(screen.queryByText("Backup completed")).toBeNull());
   });
@@ -232,10 +232,10 @@ describe("AlertBell — dismiss single alert", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => expect(screen.getByText("2")).toBeTruthy());
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => screen.getByText("Backup completed"));
 
-    const dismissButtons = screen.getAllByText("×");
+    const dismissButtons = screen.getAllByLabelText(/^Dismiss /);
     fireEvent.click(dismissButtons[0]);
     await waitFor(() => expect(screen.getByText("1")).toBeTruthy());
   });
@@ -249,7 +249,7 @@ describe("AlertBell — dismiss all", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText("Clear all")).toBeTruthy());
     fireEvent.click(screen.getByText("Clear all"));
     await waitFor(() => expect(apiMocks.dismissAllAlerts).toHaveBeenCalledTimes(1));
@@ -259,7 +259,7 @@ describe("AlertBell — dismiss all", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => screen.getByText("Clear all"));
     fireEvent.click(screen.getByText("Clear all"));
     await waitFor(() => expect(screen.getByText("No active alerts")).toBeTruthy());
@@ -268,7 +268,7 @@ describe("AlertBell — dismiss all", () => {
   it("disables Clear all button when no unread alerts", async () => {
     apiMocks.getAlerts.mockResolvedValue(EMPTY_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => {
       const clearBtn = screen.getByText("Clear all");
       expect(clearBtn.disabled).toBe(true);
@@ -283,35 +283,35 @@ describe("AlertBell — alert levels", () => {
   it("shows info icon for info-level alert", async () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
-    await waitFor(() => expect(screen.getByText("ℹ")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
+    await waitFor(() => expect(screen.getByLabelText("Info")).toBeTruthy());
   });
 
   it("shows error icon for error-level alert", async () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
-    await waitFor(() => expect(screen.getByText("✖")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
+    await waitFor(() => expect(screen.getByLabelText("Error")).toBeTruthy());
   });
 
   it("shows critical icon for critical-level alert", async () => {
     apiMocks.getAlerts.mockResolvedValue(CRITICAL_ALERT);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
-    await waitFor(() => expect(screen.getByText("🚨")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
+    await waitFor(() => expect(screen.getByLabelText("Critical")).toBeTruthy());
   });
 
   it("shows warn icon for warn-level alert", async () => {
     apiMocks.getAlerts.mockResolvedValue(MIXED_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
-    await waitFor(() => expect(screen.getByText("⚠")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
+    await waitFor(() => expect(screen.getByLabelText("Warning")).toBeTruthy());
   });
 
   it("only shows non-dismissed alerts in the panel", async () => {
     apiMocks.getAlerts.mockResolvedValue(MIXED_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => {
       expect(screen.getByText("Low disk space")).toBeTruthy();
       expect(screen.queryByText("Update available")).toBeNull();
@@ -326,7 +326,7 @@ describe("AlertBell — run ID display", () => {
   it("shows run ID for alerts that have one", async () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getAllByText(/Run #10/).length).toBeGreaterThan(0));
   });
 });
@@ -339,7 +339,7 @@ describe("AlertBell — unread indicator in header", () => {
     apiMocks.getAlerts.mockResolvedValue(TWO_ALERTS);
     render(<AlertBell />);
     await waitFor(() => screen.getByText("2"));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     await waitFor(() => expect(screen.getByText(/2 unread/)).toBeTruthy());
   });
 });
@@ -352,10 +352,10 @@ describe("AlertBell — refresh", () => {
     apiMocks.getAlerts.mockResolvedValue(EMPTY_ALERTS);
     render(<AlertBell />);
     await waitFor(() => expect(apiMocks.getAlerts).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByText("🔔"));
+    fireEvent.click(screen.getByRole("button", { name: "Alerts" }));
     // Opening the panel also triggers a fetch
     await waitFor(() => expect(apiMocks.getAlerts).toHaveBeenCalledTimes(2));
-    fireEvent.click(screen.getByText("↺"));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh alerts" }));
     await waitFor(() => expect(apiMocks.getAlerts).toHaveBeenCalledTimes(3));
   });
 });

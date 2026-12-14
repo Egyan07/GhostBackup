@@ -75,7 +75,7 @@ describe("ErrBanner", () => {
 
   it("shows warning icon on error", () => {
     render(<ErrBanner error="err" />);
-    expect(screen.getByText("⚠")).toBeTruthy();
+    expect(screen.getByLabelText("Warning")).toBeTruthy();
   });
 
   it("applies mono font style to error code", () => {
@@ -92,7 +92,7 @@ describe("ErrBanner", () => {
 
   it("displays the warning icon", () => {
     render(<ErrBanner error="Test error" />);
-    expect(screen.getByText("⚠")).toBeTruthy();
+    expect(screen.getByLabelText("Warning")).toBeTruthy();
   });
 
   it("renders long error message without truncation", () => {

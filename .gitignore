@@ -64,3 +64,19 @@ docs/
 
 # mypy type check cache
 backend/.mypy_cache/
+
+# Impeccable design skill (local install) and its working files
+.dsh/
+# impeccable-ignore-start
+**/.impeccable/config.local.json
+**/.impeccable/hook.cache.json
+**/.impeccable/hook.pending.json
+**/.impeccable/*.png
+**/.impeccable/review/
+**/.impeccable/questions/
+**/.impeccable/live/
+# impeccable-ignore-end
+
+# Internal design context (kept local, not published)
+PRODUCT.md
+DESIGN.md

@@ -78,7 +78,7 @@ describe("ErrorBoundary — catches errors", () => {
         <BrokenChild />
       </ErrorBoundary>
     );
-    expect(screen.getByText("✖")).toBeTruthy();
+    expect(screen.getByLabelText("Error")).toBeTruthy();
   });
 
   it("shows Try Again button", () => {
@@ -207,7 +207,7 @@ describe("PageErrorBoundary — catches errors", () => {
       </PageErrorBoundary>
     );
     // &#x26A0; renders as the warning sign character
-    expect(screen.getByText("⚠")).toBeTruthy();
+    expect(screen.getByLabelText("Warning")).toBeTruthy();
   });
 
   it("uses default page name when pageName is not provided", () => {

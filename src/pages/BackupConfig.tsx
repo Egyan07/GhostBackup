@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import api from "../api-client";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
+import Icon from "../components/Icon";
 import type { BackupConfig as BackupConfigType, SsdStorage } from "../types";
 
 function SsdDriveStatus({ path }: { path?: string }) {
@@ -21,7 +22,9 @@ function SsdDriveStatus({ path }: { path?: string }) {
   if (!path)
     return (
       <div className="alert alert-warn">
-        <span className="alert-icon">⚠</span>
+        <span className="alert-icon" aria-label="Warning" role="img">
+          <Icon name="alert" size={15} />
+        </span>
         <span>No SSD destination configured. Set a path above and save.</span>
       </div>
     );
@@ -31,81 +34,40 @@ function SsdDriveStatus({ path }: { path?: string }) {
   const pct = status.total_gb > 0 ? (status.used_gb / status.total_gb) * 100 : 0;
   const free = status.available_gb?.toFixed(1) ?? "—";
   const isOk = status.status === "ok";
+  const tone = pct > 85 ? "bad" : pct > 65 ? "warn" : "";
 
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 16,
-        padding: "12px 14px",
-        background: "var(--bg-raised)",
-        border: `1px solid ${isOk ? "var(--border-subtle)" : "rgba(248,113,113,0.25)"}`,
-        borderRadius: "var(--r-md)",
-      }}
-    >
-      <div style={{ fontSize: 28 }}>{isOk ? "💾" : "⚠️"}</div>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div
-          style={{
-            fontSize: 13,
-            fontWeight: 600,
-            color: isOk ? "var(--text-primary)" : "var(--red)",
-            marginBottom: 6,
-          }}
-        >
-          {isOk ? "SSD Connected" : "SSD Unavailable"}
-          <span
-            style={{
-              fontSize: 11,
-              fontWeight: 400,
-              color: "var(--text-tertiary)",
-              marginLeft: 8,
-              fontFamily: "var(--font-mono)",
-            }}
-          >
-            {path}
+    <div className="drive">
+      <span className={`drive-icon ${isOk ? "" : "is-bad"}`}>
+        <Icon name={isOk ? "drive" : "alert"} size={18} />
+      </span>
+      <div className="drive-body">
+        <div className="drive-head">
+          <span className={`drive-state ${isOk ? "" : "is-bad"}`}>
+            {isOk ? "SSD connected" : "SSD unavailable"}
           </span>
+          <span className="drive-path mono">{path}</span>
+          {isOk && <span className="drive-pct mono">{pct.toFixed(0)}% used</span>}
         </div>
-        {isOk && (
+        {isOk ? (
           <>
-            <div className="prog-track" style={{ marginBottom: 5 }}>
+            <div className="capacity-bar drive-bar">
               <div
-                className={`prog-fill ${pct > 85 ? "" : "success"}`}
-                style={{
-                  width: `${pct}%`,
-                  background: pct > 85 ? "var(--red)" : pct > 65 ? "var(--amber)" : undefined,
-                }}
+                className={`capacity-fill ${tone}`}
+                style={{ width: `${Math.min(pct, 100)}%` }}
               />
             </div>
-            <div className="text-xs text-tertiary">
-              {status.used_gb?.toFixed(1)} GB used ·{" "}
-              <span style={{ color: "var(--green)" }}>{free} GB free</span> ·{" "}
-              {status.total_gb?.toFixed(0)} GB total
+            <div className="drive-meta mono">
+              {status.used_gb?.toFixed(1)} GB used · {free} GB free · {status.total_gb?.toFixed(0)}{" "}
+              GB total
             </div>
           </>
-        )}
-        {!isOk && (
+        ) : (
           <div className="text-xs text-red">
             {status.error || "Drive not found or inaccessible"}
           </div>
         )}
       </div>
-      {isOk && (
-        <div style={{ flexShrink: 0, textAlign: "right" }}>
-          <div
-            style={{
-              fontSize: 20,
-              fontWeight: 800,
-              color: pct > 85 ? "var(--red)" : "var(--text-primary)",
-              letterSpacing: -1,
-            }}
-          >
-            {pct.toFixed(0)}%
-          </div>
-          <div className="text-xs text-tertiary">used</div>
-        </div>
-      )}
     </div>
   );
 }
@@ -262,10 +224,11 @@ export default function BackupConfig() {
       <ErrBanner error={error} onDismiss={() => setError(null)} />
 
       <div className="card mb-16">
-        <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span>💾</span> Backup Destination — Local SSD
+        <div className="card-head">
+          <div className="card-title">Backup destination</div>
+          <span className="text-xs text-tertiary">Local SSD</span>
         </div>
-        <div className="flex gap-10 items-center mb-12">
+        <div className="flex gap-10 items-center mb-12" style={{ marginTop: 14 }}>
           <input
             className="fi flex-1"
             value={cfg.ssd_path || ""}
@@ -329,8 +292,7 @@ export default function BackupConfig() {
           <div className="card-title">Performance</div>
           <div className="fg">
             <label className="input-label">
-              Copy threads —{" "}
-              <span className="text-accent">{cfg.performance?.concurrency || 4}</span>
+              Copy threads <span className="count-chip">{cfg.performance?.concurrency || 4}</span>
             </label>
             <input
               className="fi"
@@ -387,41 +349,20 @@ export default function BackupConfig() {
       </div>
 
       <div className="card mb-16">
-        <div className="flex justify-between items-center mb-16">
-          <div
-            className="card-title"
-            style={{ marginBottom: 0, display: "flex", alignItems: "center", gap: 8 }}
-          >
-            <span>📁</span> Source Folders
-            <span
-              style={{
-                background: "var(--bg-overlay)",
-                border: "1px solid var(--border-subtle)",
-                borderRadius: "var(--r-sm)",
-                padding: "1px 8px",
-                fontSize: 11,
-                color: "var(--text-tertiary)",
-                fontFamily: "var(--font-mono)",
-              }}
-            >
+        <div className="card-head mb-12">
+          <div className="card-title">
+            Source folders
+            <span className="count-chip">
               {sources.filter((s) => s.enabled !== false).length} active
             </span>
           </div>
           <button className="btn btn-secondary btn-sm" onClick={() => setAddingFolder((v) => !v)}>
-            {addingFolder ? "Cancel" : "+ Add Folder"}
+            {addingFolder ? "Cancel" : "Add folder"}
           </button>
         </div>
 
         {addingFolder && (
-          <div
-            style={{
-              background: "var(--bg-raised)",
-              border: "1px solid var(--border-default)",
-              borderRadius: "var(--r-md)",
-              padding: "16px",
-              marginBottom: 12,
-            }}
-          >
+          <div className="inset-form">
             <div className="fg mb-8">
               <label className="input-label">Display label</label>
               <input
@@ -467,9 +408,9 @@ export default function BackupConfig() {
         )}
 
         {sources.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 0" }}>
-            <div className="empty-icon">📁</div>No source folders added yet. Add a folder to start
-            backing up.
+          <div className="empty">
+            <div className="empty-icon">No folders yet</div>
+            No source folders added yet. Add a folder to start backing up.
           </div>
         ) : (
           sources.map((s) => (
@@ -487,28 +428,13 @@ export default function BackupConfig() {
                 <span className="toggle-track" />
                 <span className="toggle-thumb" />
               </label>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
-                  {s.label || s.name}
-                </div>
-                <div
-                  style={{
-                    fontSize: 11,
-                    color: "var(--text-tertiary)",
-                    marginTop: 2,
-                    fontFamily: "var(--font-mono)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {s.path}
-                </div>
+              <div className="site-body">
+                <div className="site-name">{s.label || s.name}</div>
+                <div className="site-path mono">{s.path}</div>
               </div>
               <button
-                className="btn btn-ghost btn-sm"
+                className="btn btn-ghost btn-sm site-remove"
                 onClick={() => removeFolder(s.label || s.name || "")}
-                style={{ color: "var(--red)", flexShrink: 0 }}
               >
                 Remove
               </button>
@@ -518,9 +444,12 @@ export default function BackupConfig() {
       </div>
 
       <div className="card mb-16">
-        <div className="card-title">Exclusion Patterns</div>
+        <div className="card-head mb-12">
+          <div className="card-title">Exclusions</div>
+          <span className="text-xs text-tertiary">Wildcards allowed</span>
+        </div>
         <div className="text-sm text-secondary mb-12">
-          Files or folders matching these patterns will be skipped. Supports wildcards.
+          Files or folders matching these patterns are skipped on every run.
         </div>
         <div className="flex gap-8">
           <input
@@ -538,20 +467,26 @@ export default function BackupConfig() {
           {(cfg.backup?.exclude_patterns || []).map((p) => (
             <span className="tag" key={p}>
               {p}
-              <span className="tag-x" onClick={() => remEx(p)}>
-                ×
+              <span
+                className="tag-x"
+                onClick={() => remEx(p)}
+                role="button"
+                aria-label={`Remove ${p}`}
+              >
+                <Icon name="close" size={11} />
               </span>
             </span>
           ))}
         </div>
       </div>
 
-      <div className="flex gap-10">
+      <div className="form-actions">
         <button className="btn btn-primary" onClick={save} disabled={saving}>
-          {saving ? "Saving…" : saved ? "✓ Saved" : "Save Configuration"}
+          {saving ? "Saving…" : saved ? "Saved" : "Save Configuration"}
         </button>
         <button className="btn btn-secondary" onClick={() => api.startRun({ full: true })}>
-          ▶ Run Full Backup Now
+          <Icon name="play" size={12} />
+          Run Full Backup Now
         </button>
       </div>
     </div>

@@ -1,3 +1,5 @@
+import Icon from "./Icon";
+
 interface ErrBannerError {
   message?: string;
   code?: string | null;
@@ -19,38 +21,31 @@ export default function ErrBanner({ error, onDismiss }: ErrBannerProps) {
   if (!message) return null;
 
   return (
-    <div className="alert alert-error mb-12 flex justify-between items-center">
-      <div className="flex items-center gap-8">
-        <span className="alert-icon">⚠</span>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+    <div className="alert alert-error mb-12 flex justify-between items-center" role="alert">
+      <div className="flex items-center gap-8 min-w-0">
+        <span className="alert-icon" aria-label="Warning" role="img">
+          <Icon name="alert" size={15} />
+        </span>
+        <div className="min-w-0">
+          <div className="flex items-center gap-8">
             {code && (
-              <span
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  fontWeight: 700,
-                  background: "rgba(248,113,113,0.15)",
-                  padding: "1px 6px",
-                  borderRadius: 4,
-                  flexShrink: 0,
-                }}
-              >
+              <span className="err-code" style={{ fontFamily: "var(--font-mono)" }}>
                 {code}
               </span>
             )}
             <span>{message}</span>
           </div>
-          {fix && (
-            <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>
-              Fix: {fix}
-            </div>
-          )}
+          {fix && <div className="err-fix">Fix: {fix}</div>}
         </div>
       </div>
       {onDismiss && (
-        <button onClick={onDismiss} className="btn btn-ghost btn-sm" style={{ padding: "2px 8px" }}>
-          ×
+        <button
+          onClick={onDismiss}
+          className="btn btn-ghost btn-sm"
+          aria-label="Dismiss error"
+          style={{ marginLeft: 8, flexShrink: 0 }}
+        >
+          <Icon name="close" size={13} />
         </button>
       )}
     </div>
