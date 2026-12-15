@@ -53,7 +53,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 4
+    _SCHEMA_VERSION = 5
 
     def _migrate(self) -> None:
         with self._lock:
@@ -191,6 +191,20 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 4")
                 self._conn.commit()
                 logger.info("DB migrated to schema v4 (restore_drills)")
+                current = 4
+
+            if current < 5:
+                # v5: record the mirror copy on the secondary SSD so prune and
+                # verify can reach it
+                try:
+                    self._conn.execute(
+                        "ALTER TABLE files ADD COLUMN secondary_path TEXT"
+                    )
+                except Exception:
+                    pass  # column may already exist
+                self._conn.execute("UPDATE schema_version SET version = 5")
+                self._conn.commit()
+                logger.info("DB migrated to schema v5 (secondary_path)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -287,14 +301,16 @@ class ManifestDB:
             self._conn.execute(
                 """INSERT INTO files
                     (run_id, source_label, name, original_path, backup_path,
-                     size, xxhash, last_modified, transferred_at, key_fingerprint)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                     secondary_path, size, xxhash, last_modified, transferred_at,
+                     key_fingerprint)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id,
                     file_meta.get("source_label", file_meta.get("library", "")),
                     file_meta.get("name", ""),
                     file_meta.get("original_path", file_meta.get("path", "")),
                     backup_path,
+                    file_meta.get("secondary_path"),
                     file_meta.get("size", 0),
                     file_meta.get("xxhash", ""),
                     file_meta.get("mtime"),
@@ -356,7 +372,7 @@ class ManifestDB:
     ) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT f.backup_path, f.size, r.started_at
+                """SELECT f.backup_path, f.secondary_path, f.size, r.started_at
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ?
@@ -375,7 +391,7 @@ class ManifestDB:
         """
         with self._lock:
             rows = self._conn.execute(
-                """SELECT DISTINCT f.backup_path, f.xxhash, f.name
+                """SELECT DISTINCT f.backup_path, f.secondary_path, f.xxhash, f.name
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ? AND r.status != 'failed'
@@ -409,7 +425,7 @@ class ManifestDB:
     def get_config_audit(self, limit: int = 100) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM config_audit ORDER BY changed_at DESC LIMIT ?",
+                "SELECT * FROM config_audit ORDER BY changed_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -430,14 +446,14 @@ class ManifestDB:
         with self._lock:
             row = self._conn.execute(
                 "SELECT completed_at FROM restore_drills WHERE completed_at IS NOT NULL "
-                "ORDER BY completed_at DESC LIMIT 1"
+                "ORDER BY completed_at DESC, id DESC LIMIT 1"
             ).fetchone()
         return row["completed_at"] if row else None
 
     def get_drill_history(self, limit: int = 12) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM restore_drills ORDER BY completed_at DESC LIMIT ?",
+                "SELECT * FROM restore_drills ORDER BY completed_at DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -458,13 +474,13 @@ class ManifestDB:
             if level:
                 rows = self._conn.execute(
                     "SELECT * FROM logs WHERE run_id = ? AND level = ? "
-                    "ORDER BY logged_at DESC LIMIT ?",
+                    "ORDER BY logged_at DESC, id DESC LIMIT ?",
                     (run_id, level.upper(), limit),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
                     "SELECT * FROM logs WHERE run_id = ? "
-                    "ORDER BY logged_at DESC LIMIT ?",
+                    "ORDER BY logged_at DESC, id DESC LIMIT ?",
                     (run_id, limit),
                 ).fetchall()
         return [dict(r) for r in rows]
@@ -478,7 +494,7 @@ class ManifestDB:
                           files_transferred, files_failed, bytes_transferred,
                           duration_seconds, pruned
                    FROM runs
-                   ORDER BY started_at DESC
+                   ORDER BY started_at DESC, id DESC
                    LIMIT ? OFFSET ?""",
                 (limit, offset),
             ).fetchall()
@@ -522,7 +538,7 @@ class ManifestDB:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM runs WHERE status = 'success' "
-                "ORDER BY started_at DESC LIMIT 1"
+                "ORDER BY started_at DESC, id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
 

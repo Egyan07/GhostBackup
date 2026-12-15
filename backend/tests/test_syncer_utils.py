@@ -141,7 +141,8 @@ def test_prune_calls_mark_run_pruned_when_files_deleted(tmp_path):
     backup_file = tmp_path / "old_backup.xlsx"
     backup_file.write_bytes(b"data")
 
-    old_date = (datetime.now(timezone.utc) - timedelta(days=400))
+    # Past weekly_days (2555), so it is no longer a weekly snapshot.
+    old_date = (datetime.now(timezone.utc) - timedelta(days=3000))
     old_ts   = old_date.isoformat()
 
     cfg = MagicMock()
@@ -187,7 +188,7 @@ def test_prune_does_not_mark_pruned_when_nothing_deleted(tmp_path):
     # Return a file that doesn't exist on disk — nothing deleted
     manifest.get_backup_files_for_prune.return_value = [{
         "backup_path": str(tmp_path / "nonexistent.xlsx"),
-        "started_at":  (datetime.now(timezone.utc) - timedelta(days=400)).isoformat(),
+        "started_at":  (datetime.now(timezone.utc) - timedelta(days=3000)).isoformat(),
     }]
 
     syncer = LocalSyncer(config=cfg, manifest=manifest)
@@ -217,10 +218,10 @@ def test_prune_skips_immutable_backups(tmp_path):
     immutable_file.write_bytes(b"recent")
     recent_ts = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
 
-    # Prunable file: 400 days old (well past both guard and immutable window)
+    # Prunable file: 3000 days old, past the weekly window as well
     old_file = tmp_path / "old_backup.xlsx"
     old_file.write_bytes(b"old")
-    old_ts = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat()
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=3000)).isoformat()
 
     cfg = MagicMock()
     cfg.get_enabled_sources.return_value = [{"label": "Accounts"}]
@@ -296,3 +297,97 @@ def test_encryption_required_raises_when_key_missing():
 
     with pytest.raises(RuntimeError, match="Encryption is required"):
         LocalSyncer(config=cfg, manifest=manifest)
+
+
+# =============================================================================
+#   Weekly retention
+# =============================================================================
+
+def _prune_cfg():
+    from unittest.mock import MagicMock
+
+    cfg = MagicMock()
+    cfg.get_enabled_sources.return_value = [{"label": "Accounts"}]
+    cfg.secondary_ssd_path        = ""
+    cfg.encryption_key            = None
+    cfg.encryption_enabled        = False
+    cfg.encryption_config_enabled = False
+    cfg.immutable_days            = 7
+    return cfg
+
+
+def test_prune_keeps_weekly_snapshot_past_daily_window(tmp_path):
+    """A run older than daily_days stays when it is the newest run of its week."""
+    from unittest.mock import MagicMock
+    from datetime import datetime, timezone, timedelta
+    from syncer import LocalSyncer
+
+    weekly_file = tmp_path / "weekly.xlsx"
+    weekly_file.write_bytes(b"weekly")
+    ts = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat()
+
+    manifest = MagicMock()
+    manifest.get_backup_files_for_prune.return_value = [
+        {"backup_path": str(weekly_file), "started_at": ts},
+    ]
+
+    syncer = LocalSyncer(config=_prune_cfg(), manifest=manifest)
+    result = syncer.prune_old_backups(daily_days=365, weekly_days=2555, guard_days=7)
+
+    assert result["removed"] == 0
+    assert result["weekly_kept"] == 1
+    assert weekly_file.exists(), "The weekly snapshot must survive the daily window"
+    manifest.mark_run_pruned.assert_not_called()
+
+
+def test_prune_keeps_only_newest_run_of_an_old_week(tmp_path):
+    """Two runs in the same old week: the newer one is the snapshot, the older goes."""
+    from unittest.mock import MagicMock
+    from datetime import datetime, timezone, timedelta
+    from syncer import LocalSyncer
+
+    monday = datetime.now(timezone.utc) - timedelta(days=400)
+    monday -= timedelta(days=monday.weekday())
+    monday = monday.replace(hour=2, minute=0, second=0, microsecond=0)
+
+    older = tmp_path / "older.xlsx"
+    newer = tmp_path / "newer.xlsx"
+    older.write_bytes(b"older")
+    newer.write_bytes(b"newer")
+
+    manifest = MagicMock()
+    manifest.get_backup_files_for_prune.return_value = [
+        {"backup_path": str(older), "started_at": monday.isoformat()},
+        {"backup_path": str(newer), "started_at": (monday + timedelta(days=2)).isoformat()},
+    ]
+
+    syncer = LocalSyncer(config=_prune_cfg(), manifest=manifest)
+    result = syncer.prune_old_backups(daily_days=365, weekly_days=2555, guard_days=7)
+
+    assert result["removed"] == 1
+    assert result["weekly_kept"] == 1
+    assert not older.exists(), "The older run in the week should be pruned"
+    assert newer.exists(), "The newest run in the week is the weekly snapshot"
+
+
+def test_prune_deletes_weekly_snapshot_past_weekly_window(tmp_path):
+    """The weekly snapshot goes once it is older than weekly_days."""
+    from unittest.mock import MagicMock
+    from datetime import datetime, timezone, timedelta
+    from syncer import LocalSyncer
+
+    old_file = tmp_path / "ancient.xlsx"
+    old_file.write_bytes(b"ancient")
+    ts = (datetime.now(timezone.utc) - timedelta(days=3000)).isoformat()
+
+    manifest = MagicMock()
+    manifest.get_backup_files_for_prune.return_value = [
+        {"backup_path": str(old_file), "started_at": ts},
+    ]
+
+    syncer = LocalSyncer(config=_prune_cfg(), manifest=manifest)
+    result = syncer.prune_old_backups(daily_days=365, weekly_days=2555, guard_days=7)
+
+    assert result["removed"] == 1
+    assert result["weekly_kept"] == 0
+    assert not old_file.exists()

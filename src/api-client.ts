@@ -175,8 +175,13 @@ export const api = {
     request("GET", `/runs/${id}/logs`, null, level ? { level } : undefined) as Promise<LogEntry[]>,
 
   // Restore
-  restore: (body: { run_id: number; library: string; destination: string; dry_run: boolean }) =>
-    request("POST", "/restore", body) as Promise<RestoreResult>,
+  restore: (body: {
+    run_id: number;
+    library: string;
+    destination: string;
+    dry_run: boolean;
+    overwrite?: boolean;
+  }) => request("POST", "/restore", body) as Promise<RestoreResult>,
 
   // Config
   getConfig: () => request("GET", "/config") as Promise<BackupConfig>,

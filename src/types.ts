@@ -123,7 +123,9 @@ export interface RestoreResult {
   dry_run: boolean;
   files_to_restore?: number;
   files_count?: number;
-  files?: { name: string; size: number }[];
+  files_skipped?: number;
+  existing_files?: number;
+  files?: { name: string; size: number; exists?: boolean }[];
   destination: string;
 }
 

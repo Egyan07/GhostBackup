@@ -11,6 +11,7 @@ export default function RestoreUI() {
   const [sel, setSel] = useState<RunSummary | null>(null);
   const [selLib, setSelLib] = useState<string | null>(null);
   const [dry, setDry] = useState(true);
+  const [overwrite, setOverwrite] = useState(false);
   const [dest, setDest] = useState(
     navigator.platform?.startsWith("Win") ? "C:\\GhostBackup\\Restore" : "/tmp/GhostBackup/Restore"
   );
@@ -67,6 +68,7 @@ export default function RestoreUI() {
         library: selLib,
         destination: dest,
         dry_run: dry,
+        overwrite,
       });
       setResult(r);
     } catch (e) {
@@ -249,8 +251,40 @@ export default function RestoreUI() {
               <Icon name="alert" size={15} />
             </span>
             <span>
-              Dry-run is off. Files will be written to <strong>{dest}</strong>.
+              Dry-run is off. Files will be written to <strong>{dest}</strong>. Files that already
+              exist there are skipped unless you allow replacing them.
             </span>
+          </div>
+        )}
+
+        {!dry && (
+          <div className="dry-run-row">
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={overwrite}
+                aria-label="Replace existing files"
+                onChange={(e) => {
+                  setOverwrite(e.target.checked);
+                  setResult(null);
+                }}
+              />
+              <span className="toggle-track" />
+              <span className="toggle-thumb" />
+            </label>
+            <div>
+              <div className="text-primary semibold">
+                Replace existing files{" "}
+                <span className={overwrite ? "text-red" : "text-tertiary"}>
+                  {overwrite ? "(on)" : "(off)"}
+                </span>
+              </div>
+              <div className="text-xs text-tertiary">
+                {overwrite
+                  ? "Files already at the destination will be overwritten."
+                  : "Files already at the destination are left untouched."}
+              </div>
+            </div>
           </div>
         )}
 
@@ -264,8 +298,22 @@ export default function RestoreUI() {
                 {result.dry_run
                   ? `Dry-run complete. ${result.files_to_restore} files would be restored to ${result.destination}`
                   : `Restore complete. ${result.files_count} files written to ${result.destination}`}
+                {!result.dry_run &&
+                  !!result.files_skipped &&
+                  ` ${result.files_skipped} skipped, already at the destination.`}
               </span>
             </div>
+            {result.dry_run && !!result.existing_files && (
+              <div className="alert alert-warn">
+                <span className="alert-icon" aria-label="Warning" role="img">
+                  <Icon name="alert" size={15} />
+                </span>
+                <span>
+                  {result.existing_files} of these files already exist at the destination. They will
+                  be left untouched unless you turn on Replace existing files.
+                </span>
+              </div>
+            )}
             {result.dry_run && result.files && result.files.length > 0 && (
               <div className="preview-list">
                 {result.files.map((f, i) => (
@@ -273,6 +321,7 @@ export default function RestoreUI() {
                     <span className="mono text-primary preview-name">{f.name}</span>
                     <span className="mono text-xs text-tertiary">
                       {f.size > 0 ? (f.size / 1048576).toFixed(2) + " MB" : "0 MB"}
+                      {f.exists ? " · already on disk" : ""}
                     </span>
                   </div>
                 ))}

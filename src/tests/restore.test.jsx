@@ -245,7 +245,7 @@ describe("RestoreUI — dry-run toggle", () => {
   it("toggling dry-run changes label to disabled", async () => {
     render(<RestoreUI />);
     await waitFor(() => screen.getByText("(enabled)"));
-    const checkbox = document.querySelector('input[type="checkbox"]');
+    const checkbox = screen.getByRole("checkbox", { name: "Dry-run mode" });
     fireEvent.click(checkbox);
     await waitFor(() => expect(screen.getByText("(disabled)")).toBeTruthy());
   });
@@ -253,7 +253,7 @@ describe("RestoreUI — dry-run toggle", () => {
   it("button shows 'Restore Files' when dry-run disabled", async () => {
     render(<RestoreUI />);
     await waitFor(() => screen.getByText("(enabled)"));
-    const checkbox = document.querySelector('input[type="checkbox"]');
+    const checkbox = screen.getByRole("checkbox", { name: "Dry-run mode" });
     fireEvent.click(checkbox);
     await waitFor(() => expect(screen.getByText("Restore Files")).toBeTruthy());
   });
@@ -343,12 +343,49 @@ describe("RestoreUI — restore result", () => {
     });
     render(<RestoreUI />);
     await waitFor(() => screen.getByText("(enabled)"));
-    fireEvent.click(document.querySelector('input[type="checkbox"]'));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dry-run mode" }));
     await waitFor(() => screen.getByText("(disabled)"));
     fireEvent.click(screen.getByText("Documents"));
     await waitFor(() => expect(screen.getByText("Restore Files").disabled).toBe(false));
     fireEvent.click(screen.getByText("Restore Files"));
     await waitFor(() => expect(screen.getByText(/Restore complete/)).toBeTruthy());
+  });
+
+  it("skips overwrite by default and sends overwrite true when the switch is on", async () => {
+    apiMocks.restore.mockResolvedValue({
+      files_count: 1,
+      dry_run: false,
+      destination: "/tmp",
+    });
+    render(<RestoreUI />);
+    await waitFor(() => screen.getByText("(enabled)"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dry-run mode" }));
+    await waitFor(() => screen.getByText("Restore Files"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Replace existing files" }));
+    fireEvent.click(screen.getByText("Documents"));
+    await waitFor(() => expect(screen.getByText("Restore Files").disabled).toBe(false));
+    fireEvent.click(screen.getByText("Restore Files"));
+    await waitFor(() => expect(apiMocks.restore).toHaveBeenCalledTimes(1));
+    expect(apiMocks.restore).toHaveBeenCalledWith(
+      expect.objectContaining({ dry_run: false, overwrite: true })
+    );
+  });
+
+  it("reports skipped files that already existed at the destination", async () => {
+    apiMocks.restore.mockResolvedValue({
+      files_count: 2,
+      files_skipped: 3,
+      dry_run: false,
+      destination: "/tmp",
+    });
+    render(<RestoreUI />);
+    await waitFor(() => screen.getByText("(enabled)"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dry-run mode" }));
+    await waitFor(() => screen.getByText("Restore Files"));
+    fireEvent.click(screen.getByText("Documents"));
+    await waitFor(() => expect(screen.getByText("Restore Files").disabled).toBe(false));
+    fireEvent.click(screen.getByText("Restore Files"));
+    await waitFor(() => expect(screen.getByText(/3 skipped/)).toBeTruthy());
   });
 
   it("shows file list when files array is non-empty", async () => {

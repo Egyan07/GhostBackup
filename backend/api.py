@@ -293,6 +293,9 @@ class RestoreRequest(BaseModel):
     subfolder:   Optional[str] = None
     destination: str
     dry_run:     bool = True
+    # Off by default: an existing file at the destination is left alone unless
+    # the caller asks for it to be replaced.
+    overwrite:   bool = False
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -1059,16 +1062,20 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
         if not drive or not drive[0].isalpha():
             raise_gb("GB-E042")
 
+    dest_root = Path(dest_resolved)
     if req.dry_run:
+        preview = [
+            {"name": f["name"], "size": f.get("size", 0),
+             "path": f["backup_path"],
+             "exists": (dest_root / f["name"]).exists()}
+            for f in files
+        ]
         return {
             "dry_run":          True,
             "files_to_restore": len(files),
             "destination":      req.destination,
-            "files": [
-                {"name": f["name"], "size": f.get("size", 0),
-                 "path": f["backup_path"]}
-                for f in files
-            ],
+            "existing_files":   sum(1 for p in preview if p["exists"]),
+            "files":            preview,
         }
 
     global _restore_active
@@ -1079,22 +1086,32 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
     loop = asyncio.get_running_loop()
     try:
         result = await loop.run_in_executor(
-            None, lambda: syncer.restore_files(files, req.destination)
+            None, lambda: syncer.restore_files(
+                files, req.destination, overwrite=req.overwrite
+            )
         )
         manifest.record_drill(
             restore_run_id=req.run_id,
             notes=f"Restore of run #{req.run_id} to {req.destination}",
         )
+        skipped = result.get("skipped", 0)
+        message = (
+            f"Restore complete — {result.get('restored', 0)} files "
+            f"written to {req.destination}"
+        )
+        if skipped:
+            message += (
+                f", {skipped} left alone because a file of that name was already "
+                f"there (turn on overwrite to replace them)"
+            )
         return {
-            "dry_run":      False,
-            "message":      (
-                f"Restore complete — {result.get('restored', 0)} files "
-                f"written to {req.destination}"
-            ),
-            "files_count":  result.get("restored", 0),
-            "files_failed": result.get("failed", 0),
-            "destination":  req.destination,
-            "errors":       result.get("errors", []),
+            "dry_run":       False,
+            "message":       message,
+            "files_count":   result.get("restored", 0),
+            "files_skipped": skipped,
+            "files_failed":  result.get("failed", 0),
+            "destination":   req.destination,
+            "errors":        result.get("errors", []),
         }
     except Exception as e:
         raise HTTPException(500, f"Restore failed: {e}")

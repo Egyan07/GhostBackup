@@ -185,3 +185,116 @@ class TestRestorePathTraversal:
         result = s.restore_files(files, str(restore_dir))
         assert result["failed"] == 1
         assert any("traversal" in e["error"].lower() for e in result["errors"])
+
+
+# ── Hash check on restore ────────────────────────────────────────────────────
+
+def _restore_syncer():
+    cfg = _make_config()
+    return LocalSyncer(config=cfg, manifest=_make_manifest())
+
+
+def test_restore_rejects_a_corrupt_backup(tmp_path):
+    """A backup that no longer hashes right must fail, not restore."""
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", b"damaged bytes")
+    dest = tmp_path / "restored"
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{
+            "backup_path":  str(backup),
+            "name":         "invoice.xlsx",
+            "xxhash":       "0000000000000000",   # does not match the file
+        }],
+        str(dest),
+    )
+
+    assert result["restored"] == 0
+    assert result["failed"] == 1
+    assert "hash" in result["errors"][0]["error"].lower()
+    assert not (dest / "invoice.xlsx").exists(), "A bad file must not land in the destination"
+    assert not list(dest.glob("*.ghostrestore")), "The temp file must be cleaned up"
+
+
+def test_restore_accepts_a_backup_that_hashes_right(tmp_path):
+    content = b"the real invoice"
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", content)
+    dest = tmp_path / "restored"
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{
+            "backup_path":  str(backup),
+            "name":         "invoice.xlsx",
+            "xxhash":       _hash_file(backup, 65536),
+        }],
+        str(dest),
+    )
+
+    assert result["restored"] == 1
+    assert result["failed"] == 0
+    assert (dest / "invoice.xlsx").read_bytes() == content
+
+
+def test_restore_without_a_recorded_hash_still_restores(tmp_path):
+    """Older rows have no xxhash; restore must not block on them."""
+    backup = _write(tmp_path / "ssd", "old.xlsx", b"legacy")
+    dest = tmp_path / "restored"
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{"backup_path": str(backup), "name": "old.xlsx"}],
+        str(dest),
+    )
+
+    assert result["restored"] == 1
+    assert (dest / "old.xlsx").exists()
+
+
+# ── Existing files at the destination ────────────────────────────────────────
+
+def test_restore_leaves_an_existing_file_alone(tmp_path):
+    """A file already at the destination is not replaced unless asked."""
+    content = b"backup copy"
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", content)
+    dest = tmp_path / "restored"
+    dest.mkdir()
+    current = dest / "invoice.xlsx"
+    current.write_bytes(b"the version on disk now")
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{
+            "backup_path": str(backup),
+            "name":        "invoice.xlsx",
+            "xxhash":      _hash_file(backup, 65536),
+        }],
+        str(dest),
+    )
+
+    assert result["restored"] == 0
+    assert result["skipped"] == 1
+    assert current.read_bytes() == b"the version on disk now", "The on-disk file must not change"
+
+
+def test_restore_replaces_an_existing_file_when_asked(tmp_path):
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", b"backup copy")
+    dest = tmp_path / "restored"
+    dest.mkdir()
+    current = dest / "invoice.xlsx"
+    current.write_bytes(b"old")
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{
+            "backup_path": str(backup),
+            "name":        "invoice.xlsx",
+            "xxhash":      _hash_file(backup, 65536),
+        }],
+        str(dest),
+        overwrite=True,
+    )
+
+    assert result["restored"] == 1
+    assert result["skipped"] == 0
+    assert current.read_bytes() == b"backup copy"

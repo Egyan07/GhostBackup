@@ -129,7 +129,9 @@ The backend has 33 endpoints. Everything except `/health` needs the API key. The
 
 ## Restore
 
-The Restore page lists the runs it can restore from. Pick a date, run a dry-run preview, and check the file list before anything is written. The restore writes decrypted files to a folder you choose and never overwrites the encrypted backups.
+The Restore page lists the runs it can restore from. Pick a date, run a dry-run preview, and check the file list before anything is written. The preview marks files that already exist at the destination. Restore writes decrypted files to a folder you choose and never changes the encrypted backups.
+
+Each restored file is checked against the hash recorded at backup time before it is put in place. A file that does not match is left out and listed as a failure. Files already at the destination are skipped unless you turn on Replace existing files.
 
 Restore drills are tracked separately. The app reminds you at 30, 37 and 44 days if a drill has not been done, because a backup nobody has restored is a guess.
 

@@ -512,13 +512,16 @@ class LocalSyncer:
 
         if self._config.secondary_ssd_path and not _skip_secondary:
             try:
-                self.copy_file(
+                secondary_dest = self.copy_file(
                     file_meta, run_id,
                     on_progress=None,
                     dest_root_override=Path(self._config.secondary_ssd_path),
                     _skip_secondary=True,
                 )
+                # Recorded with the file row so prune and verify reach the mirror
+                file_meta["secondary_path"] = secondary_dest
             except Exception as sec_err:
+                file_meta.pop("secondary_path", None)
                 logger.warning(f"Secondary SSD copy failed for {src.name}: {sec_err}")
 
         return str(dest)
@@ -530,13 +533,18 @@ class LocalSyncer:
         files: list[dict],
         destination: str,
         on_progress: Optional[Callable[[str, int], None]] = None,
+        overwrite: bool = False,
     ) -> dict:
-        """Restore backed-up files to destination, decrypting if necessary."""
+        """
+        Restore backed-up files to destination, decrypting if necessary.
+        An existing file at the destination is left alone unless overwrite is set.
+        """
         dest_root = Path(destination).resolve()
         dest_root.mkdir(parents=True, exist_ok=True)
 
         restored = 0
         failed   = 0
+        skipped  = 0
         errors   = []
         chunk    = self._config.chunk_size_bytes
 
@@ -572,6 +580,15 @@ class LocalSyncer:
                 failed += 1
                 continue
 
+            if dest.exists() and not overwrite:
+                skipped += 1
+                errors.append({
+                    "file":    str(rel_path),
+                    "error":   "Skipped: a file with this name is already at the destination",
+                    "skipped": True,
+                })
+                continue
+
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 # Warn if this file was encrypted with a different key than the current one
@@ -582,24 +599,47 @@ class LocalSyncer:
                         f"file={file_fp}, current={self._crypto.key_fingerprint}. "
                         f"Restore may fail if the encryption key has been rotated."
                     )
-                if self._crypto.enabled:
-                    self._crypto.decrypt_to(src, dest)
-                else:
-                    with open(_extended_path(src), "rb") as fsrc, \
-                         open(_extended_path(dest), "wb") as fdst:
-                        while True:
-                            buf = fsrc.read(chunk)
-                            if not buf:
-                                break
-                            fdst.write(buf)
-                            if on_progress:
-                                on_progress(str(rel_path), len(buf))
+                # Write beside the target, check the hash, then move it into
+                # place. A corrupt read must not leave a broken file behind or
+                # count as a successful restore.
+                tmp_dest = dest.with_name(dest.name + ".ghostrestore")
+                try:
+                    if self._crypto.enabled:
+                        self._crypto.decrypt_to(src, tmp_dest)
+                    else:
+                        with open(_extended_path(src), "rb") as fsrc, \
+                             open(_extended_path(tmp_dest), "wb") as fdst:
+                            while True:
+                                buf = fsrc.read(chunk)
+                                if not buf:
+                                    break
+                                fdst.write(buf)
+                                if on_progress:
+                                    on_progress(str(rel_path), len(buf))
+
+                    expected = (f.get("xxhash") or "").strip()
+                    if expected:
+                        actual = _hash_file(tmp_dest, chunk)
+                        if actual != expected:
+                            raise RuntimeError(
+                                f"Restored file does not match the recorded hash "
+                                f"(expected={expected[:8]}… got={actual[:8]}…)"
+                            )
+
+                    tmp_dest.replace(dest)
+                finally:
+                    tmp_dest.unlink(missing_ok=True)
                 restored += 1
             except (PermissionError, OSError, RuntimeError) as e:
                 errors.append({"file": str(rel_path), "error": str(e)})
                 failed += 1
 
-        return {"restored": restored, "failed": failed, "errors": errors}
+        return {
+            "restored": restored,
+            "skipped":  skipped,
+            "failed":   failed,
+            "errors":   errors,
+        }
 
     # ── Verification ──────────────────────────────────────────────────────────
 
@@ -634,32 +674,20 @@ class LocalSyncer:
                     continue
                 seen_paths.add(bp)
 
-                bp_path = Path(bp)
-                if not bp_path.exists():
-                    missing += 1
-                    errors.append({"file": name, "error": "Backup file missing from SSD"})
-                    continue
+                paths = [bp]
+                if row.get("secondary_path"):
+                    paths.append(row["secondary_path"])
 
-                try:
-                    if self._crypto.enabled:
-                        actual_hash = self._crypto.decrypt_and_hash(bp_path)
-                    else:
-                        actual_hash = _hash_file(bp_path, chunk)
-
-                    if actual_hash != xh:
-                        failed += 1
-                        errors.append({
-                            "file":  name,
-                            "error": (
-                                f"Hash mismatch — backup may be corrupted "
-                                f"(expected={xh[:8]}… got={actual_hash[:8]}…)"
-                            ),
-                        })
-                    else:
+                for stored in paths:
+                    status, err = self._verify_copy(Path(stored), xh, chunk)
+                    if status == "ok":
                         verified += 1
-                except (OSError, RuntimeError) as e:
-                    failed += 1
-                    errors.append({"file": name, "error": f"Verification error: {e}"})
+                    elif status == "missing":
+                        missing += 1
+                        errors.append({"file": name, "error": "Backup file missing from SSD"})
+                    else:
+                        failed += 1
+                        errors.append({"file": name, "error": err or "Verification failed"})
 
         logger.info(
             f"Verification complete — {verified} OK, {failed} corrupt, {missing} missing"
@@ -684,35 +712,49 @@ class LocalSyncer:
         chunk    = self._config.chunk_size_bytes
 
         for row in file_records:
-            bp   = row.get("backup_path", "")
+            per_file_errors: list[dict] = []
             xh   = row.get("xxhash", "")
             name = row.get("name", "")
 
-            bp_path = Path(bp)
-            if not bp_path.exists():
-                missing += 1
-                errors.append({"file": name, "error": "Backup file missing from SSD"})
-                continue
+            paths = [row.get("backup_path", "")]
+            if row.get("secondary_path"):
+                paths.append(row["secondary_path"])
 
-            try:
-                if self._crypto.enabled:
-                    actual_hash = self._crypto.decrypt_and_hash(bp_path)
-                else:
-                    actual_hash = _hash_file(bp_path, chunk)
-
-                if actual_hash != xh:
-                    failed += 1
-                    errors.append({
-                        "file":  name,
-                        "error": f"Hash mismatch (expected={xh[:8]}… got={actual_hash[:8]}…)",
+            for stored in paths:
+                status, err = self._verify_copy(Path(stored), xh, chunk)
+                if status == "ok":
+                    verified += 1
+                elif status == "missing":
+                    missing += 1
+                    per_file_errors.append({
+                        "file": name, "error": "Backup file missing from SSD",
                     })
                 else:
-                    verified += 1
-            except (OSError, RuntimeError) as e:
-                failed += 1
-                errors.append({"file": name, "error": f"Verification error: {e}"})
+                    failed += 1
+                    per_file_errors.append({"file": name, "error": err or "Verification failed"})
+            errors.extend(per_file_errors)
 
         return {"verified": verified, "failed": failed, "missing": missing, "errors": errors}
+
+    def _verify_copy(
+        self, path: Path, expected_hash: str, chunk: int
+    ) -> tuple[str, Optional[str]]:
+        """Check one stored copy. Returns (status, message), status is ok, missing or failed."""
+        if not path.exists():
+            return "missing", "Backup file missing from SSD"
+        try:
+            if self._crypto.enabled:
+                actual_hash = self._crypto.decrypt_and_hash(path)
+            else:
+                actual_hash = _hash_file(path, chunk)
+        except (OSError, RuntimeError) as e:
+            return "failed", f"Verification error: {e}"
+        if actual_hash != expected_hash:
+            return "failed", (
+                f"Hash mismatch — backup may be corrupted "
+                f"(expected={expected_hash[:8]}… got={actual_hash[:8]}…)"
+            )
+        return "ok", None
 
     # ── Pruning ───────────────────────────────────────────────────────────────
 
@@ -722,12 +764,15 @@ class LocalSyncer:
         weekly_days: int,
         guard_days: int,
     ) -> dict:
-        guard_cutoff = datetime.now(timezone.utc) - timedelta(days=guard_days)
-        daily_cutoff = datetime.now(timezone.utc) - timedelta(days=daily_days)
-        immutable_cutoff = datetime.now(timezone.utc) - timedelta(
+        now              = datetime.now(timezone.utc)
+        guard_cutoff     = now - timedelta(days=guard_days)
+        daily_cutoff     = now - timedelta(days=daily_days)
+        weekly_cutoff    = now - timedelta(days=weekly_days)
+        immutable_cutoff = now - timedelta(
             days=getattr(self._config, "immutable_days", 7)
         )
         removed           = 0
+        weekly_kept       = 0
         immutable_skipped = 0
 
         for source in self._config.get_enabled_sources():
@@ -735,15 +780,38 @@ class LocalSyncer:
             old_files = self._manifest.get_backup_files_for_prune(
                 label, daily_cutoff.isoformat()
             )
-            pruned_dates: set[str] = set()
+
+            dated: list[tuple[dict, datetime]] = []
             for f in old_files:
-                backed_up = datetime.fromisoformat(
-                    f.get("started_at", datetime.now(timezone.utc).isoformat())
-                )
+                try:
+                    backed_up = datetime.fromisoformat(f.get("started_at", ""))
+                except ValueError:
+                    continue
+                if backed_up.tzinfo is None:
+                    backed_up = backed_up.replace(tzinfo=timezone.utc)
+                dated.append((f, backed_up))
+
+            # The newest run in each ISO week is the weekly snapshot. It stays
+            # until it is older than weekly_days, and everything else goes once
+            # it is older than daily_days.
+            newest_in_week: dict[tuple[int, int], datetime] = {}
+            for _, backed_up in dated:
+                iso = backed_up.isocalendar()
+                week = (iso.year, iso.week)
+                if week not in newest_in_week or backed_up > newest_in_week[week]:
+                    newest_in_week[week] = backed_up
+
+            pruned_dates: set[str] = set()
+            for f, backed_up in dated:
                 if backed_up > guard_cutoff:
                     continue
                 if backed_up > immutable_cutoff:
                     immutable_skipped += 1
+                    continue
+                iso = backed_up.isocalendar()
+                week = (iso.year, iso.week)
+                if backed_up >= weekly_cutoff and newest_in_week[week] == backed_up:
+                    weekly_kept += 1
                     continue
                 bp = Path(f["backup_path"])
                 if bp.exists():
@@ -755,6 +823,17 @@ class LocalSyncer:
                     except OSError as e:
                         logger.warning(f"Could not prune {bp}: {e}")
 
+                # The mirror copy lives on the second SSD and is pruned on the
+                # same schedule, or that drive grows forever.
+                mirror = f.get("secondary_path")
+                if mirror:
+                    mp = Path(mirror)
+                    if mp.exists():
+                        try:
+                            mp.unlink()
+                        except OSError as e:
+                            logger.warning(f"Could not prune mirror {mp}: {e}")
+
             # Mark runs pruned only when files were actually deleted
             for date_str in pruned_dates:
                 next_day = (
@@ -762,8 +841,16 @@ class LocalSyncer:
                 ).strftime("%Y-%m-%d")
                 self._manifest.mark_run_pruned(date_str, next_day)
 
-        logger.info(f"Prune complete — {removed} files removed, {immutable_skipped} immutable skipped")
-        return {"removed": removed, "immutable_skipped": immutable_skipped}
+        logger.info(
+            f"Prune complete — {removed} files removed, "
+            f"{weekly_kept} weekly snapshots kept, "
+            f"{immutable_skipped} immutable skipped"
+        )
+        return {
+            "removed":           removed,
+            "weekly_kept":       weekly_kept,
+            "immutable_skipped": immutable_skipped,
+        }
 
 
 # ── Utilities ─────────────────────────────────────────────────────────────────
