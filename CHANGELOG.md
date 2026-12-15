@@ -4,6 +4,18 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v3.4.1 — Retention, Mirror SSD and Restore Fixes
+
+### Fixed
+- **Weekly retention now works.** Prune now keeps the newest run of each ISO week until `weekly_days` (2,555 days by default), so the seven-year weekly snapshots survive past the 365-day daily window. Before this, everything older than 365 days was deleted.
+- **The second SSD is no longer write-only.** The mirror path is recorded on each file row (database schema v5), pruned with the primary copy, and checked by verify.
+- **Restore checks every file.** Each restored file is hashed and compared with the recorded hash before it is placed. A mismatch is reported as a failure and no file is left in the destination.
+- **Restore no longer overwrites silently.** Files already at the destination are skipped by default. The dry-run preview marks them, and a new Replace existing files switch turns overwrites on when you want them.
+- **Stable ordering for equal timestamps.** Audit, drill, log and run queries now sort by id as a tiebreaker.
+
+### Tests
+- 425 backend tests (was 407) and 272 frontend tests (was 270).
+
 ## v3.4.0 — CSP Hardening, Input Validation & Release Automation
 
 ### Security
