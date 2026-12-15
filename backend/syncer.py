@@ -583,9 +583,8 @@ class LocalSyncer:
             if dest.exists() and not overwrite:
                 skipped += 1
                 errors.append({
-                    "file":    str(rel_path),
-                    "error":   "Skipped: a file with this name is already at the destination",
-                    "skipped": True,
+                    "file":  str(rel_path),
+                    "error": "Skipped: a file with this name is already at the destination",
                 })
                 continue
 
