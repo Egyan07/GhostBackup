@@ -4,6 +4,20 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v3.4.2 — Restore Path, Watcher and Drill Fixes
+
+### Fixed
+- **Watcher keeps changes during the cooldown.** A file saved while the cooldown is running now triggers a backup when the cooldown ends. Before, the change was dropped.
+- **Dry-run preview shows the real restore path.** The preview now checks the same folder path that restore writes to, so files inside subfolders show the right "already on disk" state.
+- **Restore target check is exact.** A folder whose name starts with the restore folder (for example `Restore2` next to `Restore`) is no longer accepted.
+- **Restore keeps the folder tree when the source folder is gone.** Files with the same name in different folders no longer land on the same path.
+- **No drill reminder on day one.** The monthly drill timer now counts from the first backup run, not from install day.
+- **Release notes show the installer SHA256.** The checksum is added by the build workflow. The old release-notes workflow is removed.
+- **`OFFSITE.md`** now renders correctly on GitHub.
+
+### Tests
+- 433 backend tests (was 425).
+
 ## v3.4.1 — Retention, Mirror SSD and Restore Fixes
 
 ### Fixed
