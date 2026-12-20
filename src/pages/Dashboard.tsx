@@ -6,12 +6,15 @@ import Heatmap from "../components/Heatmap";
 import Countdown from "../components/Countdown";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
+import Icon from "../components/Icon";
 import type { DashboardData } from "../types";
 
 export default function Dashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyMsg, setVerifyMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -31,6 +34,25 @@ export default function Dashboard() {
     return () => clearInterval(id);
   }, [load]);
 
+  const runVerify = async () => {
+    setVerifyBusy(true);
+    setVerifyMsg(null);
+    try {
+      const r = await api.verifyBackups();
+      setVerifyMsg(
+        `Verified ${r.verified} files` +
+          (r.failed ? `, ${r.failed} failed` : "") +
+          (r.missing ? `, ${r.missing} missing` : "") +
+          "."
+      );
+      load();
+    } catch (e) {
+      setVerifyMsg(`Verification failed: ${(e as Error).message}`);
+    } finally {
+      setVerifyBusy(false);
+    }
+  };
+
   if (loading) return <LoadingState />;
 
   const runs = data?.runs || [];
@@ -39,6 +61,9 @@ export default function Dashboard() {
   const active = data?.active_run;
   const libs = last?.folder_summary || {};
   const schedule = data?.schedule || {};
+  const protection = data?.protection;
+  const lastVerify = protection?.last_verify;
+  const verifyOk = !!lastVerify && lastVerify.failed === 0 && lastVerify.missing === 0;
 
   const successes = runs.filter((r) => r.status === "success").length;
   const successRate = runs.length ? Math.round((successes / runs.length) * 100) : null;
@@ -104,6 +129,87 @@ export default function Dashboard() {
           />
         </div>
       </section>
+
+      <div className="card" data-testid="protection-card">
+        <div className="card-head">
+          <div className="card-title">
+            Protection<span className="card-title-note">at a glance</span>
+          </div>
+          <button className="btn btn-secondary btn-sm" onClick={runVerify} disabled={verifyBusy}>
+            {verifyBusy ? "Verifying…" : "Verify now"}
+          </button>
+        </div>
+        <div className="panel-block">
+          {verifyMsg && (
+            <div
+              className={`alert ${verifyMsg.startsWith("Verification failed") ? "alert-warn" : "alert-ok"} mb-12`}
+            >
+              <span className="alert-icon" aria-label="Result" role="img">
+                <Icon
+                  name={verifyMsg.startsWith("Verification failed") ? "alert" : "check"}
+                  size={15}
+                />
+              </span>
+              <span>{verifyMsg}</span>
+            </div>
+          )}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+              gap: 12,
+            }}
+          >
+            <div className="register-cell">
+              <div className="register-label">Encryption</div>
+              <div className="register-sub">
+                {protection ? (
+                  protection.encryption_enabled ? (
+                    <span className="pill pill-success">AES-256-GCM on</span>
+                  ) : (
+                    <span className="pill pill-failed">Encryption off</span>
+                  )
+                ) : (
+                  "—"
+                )}
+              </div>
+            </div>
+            <div className="register-cell">
+              <div className="register-label">Last verification</div>
+              <div className="register-sub mono text-primary">
+                {lastVerify ? lastVerify.ran_at.slice(0, 16).replace("T", " ") : "Not run yet"}
+              </div>
+              {lastVerify && (
+                <div className="register-label">
+                  {verifyOk
+                    ? `${lastVerify.verified} files OK`
+                    : `${lastVerify.failed} failed · ${lastVerify.missing} missing`}
+                </div>
+              )}
+            </div>
+            <div className="register-cell">
+              <div className="register-label">Last restore drill</div>
+              <div className="register-sub mono text-primary">
+                {protection?.last_drill
+                  ? protection.last_drill.slice(0, 16).replace("T", " ")
+                  : "No drill recorded"}
+              </div>
+            </div>
+            <div className="register-cell">
+              <div className="register-label">Retention</div>
+              <div className="register-sub text-primary">
+                {protection?.retention
+                  ? `Daily ${protection.retention.daily_days} d · Weekly ${protection.retention.weekly_days} d`
+                  : "—"}
+              </div>
+              <div className="register-label">
+                {protection?.retention?.auto_prune === false ? "Auto-prune off" : "Auto-prune on"}
+                {protection?.secondary_ssd ? " · Second SSD copy on" : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div className="grid-2">
         <div className="card dash-history">

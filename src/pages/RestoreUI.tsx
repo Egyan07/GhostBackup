@@ -12,6 +12,7 @@ export default function RestoreUI() {
   const [selLib, setSelLib] = useState<string | null>(null);
   const [dry, setDry] = useState(true);
   const [overwrite, setOverwrite] = useState(false);
+  const [original, setOriginal] = useState(false);
   const [dest, setDest] = useState(
     navigator.platform?.startsWith("Win") ? "C:\\GhostBackup\\Restore" : "/tmp/GhostBackup/Restore"
   );
@@ -107,9 +108,10 @@ export default function RestoreUI() {
       const r = await api.restore({
         run_id: sel.id,
         library: selLib,
-        destination: dest,
+        destination: original ? "" : dest,
         dry_run: dry,
         overwrite,
+        use_original_path: original,
         ...(picked.length ? { paths: picked } : {}),
       });
       setResult(r);
@@ -132,8 +134,9 @@ export default function RestoreUI() {
           <Icon name="alert" size={15} />
         </span>
         <span>
-          Restored files are copied back to the path you choose below. Original source folders are
-          not modified.
+          {original
+            ? "Restored files are written back to their original source locations. Existing files are skipped unless Replace existing files is on."
+            : "Restored files are copied back to the path you choose below. Original source folders are not modified."}
         </span>
       </div>
       <ErrBanner error={error} onDismiss={() => setError(null)} />
@@ -282,6 +285,37 @@ export default function RestoreUI() {
           <div className="card-title">Restore Options</div>
         </div>
 
+        <div className="panel-block">
+          <div className="dry-run-row">
+            <label className="toggle">
+              <input
+                type="checkbox"
+                checked={original}
+                aria-label="Restore to original locations"
+                onChange={(e) => {
+                  setOriginal(e.target.checked);
+                  setResult(null);
+                }}
+              />
+              <span className="toggle-track" />
+              <span className="toggle-thumb" />
+            </label>
+            <div>
+              <div className="text-primary semibold">
+                Restore to original locations{" "}
+                <span className={original ? "text-amber" : "text-tertiary"}>
+                  {original ? "(on)" : "(off)"}
+                </span>
+              </div>
+              <div className="text-xs text-tertiary">
+                {original
+                  ? "Each file goes back to the source path recorded at backup time."
+                  : "Files go to the destination path below."}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div className="panel-block grid-2" style={{ gap: 16 }}>
           <div className="fg" style={{ marginBottom: 0 }}>
             <label className="input-label" htmlFor="restore-dest">
@@ -291,10 +325,11 @@ export default function RestoreUI() {
               <input
                 id="restore-dest"
                 className="fi flex-1 mono"
-                value={dest}
+                value={original ? "Original source locations" : dest}
                 onChange={(e) => setDest(e.target.value)}
+                disabled={original}
               />
-              <button className="btn btn-secondary btn-sm" onClick={pickFolder}>
+              <button className="btn btn-secondary btn-sm" onClick={pickFolder} disabled={original}>
                 Browse
               </button>
             </div>
@@ -342,8 +377,9 @@ export default function RestoreUI() {
               <Icon name="alert" size={15} />
             </span>
             <span>
-              Dry-run is off. Files will be written to <strong>{dest}</strong>. Files that already
-              exist there are skipped unless you allow replacing them.
+              Dry-run is off. Files will be written to{" "}
+              <strong>{original ? "their original source locations" : dest}</strong>. Files that
+              already exist there are skipped unless you allow replacing them.
             </span>
           </div>
         )}
@@ -425,7 +461,7 @@ export default function RestoreUI() {
           <button
             className={`btn ${dry ? "btn-secondary" : "btn-primary"}`}
             onClick={doRestore}
-            disabled={restoring || !sel || !selLib}
+            disabled={restoring || !sel || !selLib || (!original && !dest.trim())}
           >
             {restoring ? "Running…" : dry ? "Run Dry-Run Preview" : "Restore Files"}
           </button>

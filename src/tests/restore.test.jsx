@@ -445,3 +445,23 @@ describe("RestoreUI — file picker", () => {
     );
   });
 });
+
+describe("RestoreUI — original location", () => {
+  it("sends use_original_path when restore to original locations is on", async () => {
+    apiMocks.restore.mockResolvedValue({
+      dry_run: true,
+      files_to_restore: 1,
+      destination: "Original locations",
+    });
+    render(<RestoreUI />);
+    await waitFor(() => screen.getByText("Documents"));
+    fireEvent.click(screen.getByText("Documents"));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Restore to original locations" }));
+    await waitFor(() => expect(screen.getByText(/original source locations/)).toBeTruthy());
+    fireEvent.click(screen.getByText("Run Dry-Run Preview"));
+    await waitFor(() => expect(apiMocks.restore).toHaveBeenCalledTimes(1));
+    expect(apiMocks.restore).toHaveBeenCalledWith(
+      expect.objectContaining({ use_original_path: true, destination: "" })
+    );
+  });
+});

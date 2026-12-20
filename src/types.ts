@@ -29,6 +29,20 @@ export interface DashboardData {
   ssd_storage: SsdStorage;
   schedule: ScheduleInfo;
   next_run: string | null;
+  protection?: DashboardProtection;
+}
+
+export interface DashboardProtection {
+  encryption_enabled: boolean;
+  secondary_ssd: boolean;
+  last_verify: {
+    ran_at: string;
+    verified: number;
+    failed: number;
+    missing: number;
+  } | null;
+  last_drill: string | null;
+  retention?: RetentionConfig;
 }
 
 export interface ActiveRun {
@@ -117,6 +131,7 @@ export interface RetentionConfig {
   weekly_days?: number;
   compliance_years?: number;
   guard_days?: number;
+  auto_prune?: boolean;
 }
 
 export interface RunFile {

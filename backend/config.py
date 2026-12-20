@@ -67,6 +67,7 @@ DEFAULTS: dict = {
         "compliance_years": 7,
         "guard_days":       7,
         "immutable_days":   7,
+        "auto_prune":       True,
     },
 
     "smtp": {
@@ -369,6 +370,10 @@ class ConfigManager:
         return self._data.get("retention", {}).get("immutable_days", 7)
 
     @property
+    def retention_auto_prune(self) -> bool:
+        return bool(self._data.get("retention", {}).get("auto_prune", True))
+
+    @property
     def compliance_years(self) -> int:
         return self._data["retention"].get("compliance_years", 7)
 
@@ -496,6 +501,9 @@ class ConfigManager:
         new_guard  = retention.get("guard_days",  self.retention_guard_days)
         new_daily  = retention.get("daily_days",  self.retention_daily_days)
         new_weekly = retention.get("weekly_days", self.retention_weekly_days)
+        new_auto   = retention.get("auto_prune")
+        if new_auto is None:
+            new_auto = self.retention_auto_prune
 
         if new_guard < 7:
             raise ValueError("guard_days cannot be less than 7")
@@ -512,11 +520,13 @@ class ConfigManager:
             "daily_days":  self.retention_daily_days,
             "weekly_days": self.retention_weekly_days,
             "guard_days":  self.retention_guard_days,
+            "auto_prune":  self.retention_auto_prune,
         }
         _deep_merge(self._data["retention"], {
             "daily_days":  new_daily,
             "weekly_days": new_weekly,
             "guard_days":  new_guard,
+            "auto_prune":  bool(new_auto),
         })
         self._save()
         if self._manifest_ref:

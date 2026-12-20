@@ -53,7 +53,7 @@ The **Logs** page has a **PDF Report** button. It builds an A4 health report wit
 
 ## Retention
 
-Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The compliance floor of seven years cannot be lowered in the UI. A guard window of seven days stops pruning from touching recent backups.
+Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The compliance floor of seven years cannot be lowered in the UI. A guard window of seven days stops pruning from touching recent backups. Old backups are pruned after each successful run, and the automatic prune can be turned off in **Settings → Retention Policy**.
 
 The app provides the tools for a retention policy. It is not a compliance certificate, and the rules differ by country.
 
@@ -81,7 +81,8 @@ Not covered: there has been no outside security audit, the API has no TLS becaus
 
 - Windows only. There is no macOS or Linux build.
 - Local drives only. No NAS, network share or cloud target.
-- No deduplication. Each run copies whole files.
+- No volume snapshot (VSS). A file with an exclusive lock is retried once after the run; if it is still locked, it is not backed up that day.
+- No deduplication or compression. Each changed file is copied whole.
 - One machine, one user. There is no server mode and no multi-user access.
 - Tested up to about 50 GB. Larger libraries have not been tested.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
@@ -136,7 +137,7 @@ The backend has 34 endpoints. Everything except `/health` needs the API key. The
 
 The Restore page lists the runs it can restore from. Pick a date, pick a library, then tick the files you want in the file list, or search by file name. If you tick no files, the whole library is restored. Run a dry-run preview and check the file list before anything is written. The preview marks files that already exist at the destination. Restore writes decrypted files to a folder you choose and never changes the encrypted backups.
 
-Each restored file is checked against the hash recorded at backup time before it is put in place. A file that does not match is left out and listed as a failure. Files already at the destination are skipped unless you turn on Replace existing files.
+Each restored file is checked against the hash recorded at backup time before it is put in place. A file that does not match is left out and listed as a failure. Files already at the destination are skipped unless you turn on Replace existing files. Files can go to a destination folder or back to their original locations.
 
 Restore drills are tracked separately. The app reminds you at 30, 37 and 44 days if a drill has not been done, because a backup nobody has restored is a guess.
 

@@ -53,7 +53,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 6
+    _SCHEMA_VERSION = 7
 
     def _migrate(self) -> None:
         with self._lock:
@@ -225,6 +225,26 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 6")
                 self._conn.commit()
                 logger.info("DB migrated to schema v6 (verify_runs)")
+                current = 6
+
+            if current < 7:
+                # v7: keep alerts in the database so they survive a restart
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS alerts (
+                        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at  TEXT NOT NULL,
+                        level       TEXT NOT NULL,
+                        title       TEXT NOT NULL,
+                        body        TEXT NOT NULL,
+                        run_id      INTEGER,
+                        dismissed   INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_alerts_created
+                        ON alerts(created_at DESC);
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 7")
+                self._conn.commit()
+                logger.info("DB migrated to schema v7 (alerts)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -605,6 +625,62 @@ class ManifestDB:
                 "SELECT * FROM verify_runs ORDER BY ran_at DESC, id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
+
+    # ── Alerts ────────────────────────────────────────────────────────────────
+
+    def add_alert(self, level: str, title: str, body: str,
+                  run_id: Optional[int] = None) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO alerts (created_at, level, title, body, run_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (datetime.now(timezone.utc).isoformat(), level, title, body, run_id),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid)
+
+    def get_alerts(self, include_dismissed: bool = False, limit: int = 200) -> list[dict]:
+        sql = "SELECT * FROM alerts"
+        if not include_dismissed:
+            sql += " WHERE dismissed = 0"
+        sql += " ORDER BY id DESC LIMIT ?"
+        with self._lock:
+            rows = self._conn.execute(sql, (limit,)).fetchall()
+        return [
+            {
+                "id":        r["id"],
+                "level":     r["level"],
+                "title":     r["title"],
+                "body":      r["body"],
+                "run_id":    r["run_id"],
+                "ts":        r["created_at"],
+                "dismissed": bool(r["dismissed"]),
+            }
+            for r in rows
+        ]
+
+    def dismiss_alert(self, alert_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE alerts SET dismissed = 1 WHERE id = ?", (alert_id,)
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def dismiss_all_alerts(self) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE alerts SET dismissed = 1 WHERE dismissed = 0"
+            )
+            self._conn.commit()
+            return cur.rowcount
+
+    def unread_alert_count(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM alerts WHERE dismissed = 0"
+            ).fetchone()
+        return int(row[0])
 
     # ── Helpers ───────────────────────────────────────────────────────────────
 

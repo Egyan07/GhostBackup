@@ -557,13 +557,16 @@ class LocalSyncer:
         destination: str,
         on_progress: Optional[Callable[[str, int], None]] = None,
         overwrite: bool = False,
+        use_original_path: bool = False,
     ) -> dict:
         """
         Restore backed-up files to destination, decrypting if necessary.
         An existing file at the destination is left alone unless overwrite is set.
+        When use_original_path is on, each file goes back to its original_path.
         """
-        dest_root = Path(destination).resolve()
-        dest_root.mkdir(parents=True, exist_ok=True)
+        dest_root = None if use_original_path else Path(destination).resolve()
+        if dest_root is not None:
+            dest_root.mkdir(parents=True, exist_ok=True)
 
         restored = 0
         failed   = 0
@@ -575,11 +578,20 @@ class LocalSyncer:
             src      = Path(f.get("backup_path", ""))
             rel_path = restore_rel_path(f, self._config.get_enabled_sources())
 
-            dest = (dest_root / rel_path).resolve()
-            if not dest.is_relative_to(dest_root):
-                errors.append({"file": str(rel_path), "error": "Path traversal detected"})
-                failed += 1
-                continue
+            if use_original_path:
+                original = (f.get("original_path") or "").strip()
+                if not original:
+                    errors.append({"file": str(rel_path), "error": "Original path is not recorded"})
+                    failed += 1
+                    continue
+                dest = Path(original)
+            else:
+                assert dest_root is not None
+                dest = (dest_root / rel_path).resolve()
+                if not dest.is_relative_to(dest_root):
+                    errors.append({"file": str(rel_path), "error": "Path traversal detected"})
+                    failed += 1
+                    continue
 
             if not src.exists():
                 errors.append({"file": str(rel_path), "error": "Backup file not found on SSD"})

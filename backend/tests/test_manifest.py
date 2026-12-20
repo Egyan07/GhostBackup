@@ -460,3 +460,18 @@ def test_record_and_read_last_verify(db):
     assert last["verified"] == 6
     assert last["source_label"] == "Accounts"
     assert last["ran_at"]
+
+
+def test_alerts_persist_and_dismiss(db):
+    first = db.add_alert("warn", "First", "Body one", run_id=2)
+    second = db.add_alert("info", "Second", "Body two")
+    assert db.unread_alert_count() == 2
+    alerts = db.get_alerts()
+    assert [a["id"] for a in alerts] == [second, first]
+    assert alerts[0]["ts"]
+    assert db.dismiss_alert(first) is True
+    assert db.unread_alert_count() == 1
+    assert len(db.get_alerts()) == 1
+    assert len(db.get_alerts(include_dismissed=True)) == 2
+    assert db.dismiss_all_alerts() == 1
+    assert db.unread_alert_count() == 0

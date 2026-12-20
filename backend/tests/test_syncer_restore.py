@@ -336,3 +336,34 @@ def test_restore_rejects_a_target_outside_the_destination(tmp_path):
     assert result["failed"] == 1
     assert "traversal" in result["errors"][0]["error"].lower()
     assert not (tmp_path / "restored2" / "evil.txt").exists()
+
+
+def test_restore_to_original_location(tmp_path):
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", b"invoice-data")
+    original = tmp_path / "source" / "2024" / "invoice.xlsx"
+    syncer = LocalSyncer(_make_config(), _make_manifest())
+    files = [{
+        "name": "invoice.xlsx",
+        "original_path": str(original),
+        "backup_path": str(backup),
+        "source_label": "Accounts",
+        "xxhash": _hash_file(backup, 65536),
+    }]
+    result = syncer.restore_files(files, "", use_original_path=True)
+    assert result["restored"] == 1
+    assert original.read_bytes() == b"invoice-data"
+
+
+def test_restore_to_original_location_skips_existing_file(tmp_path):
+    backup = _write(tmp_path / "ssd", "invoice.xlsx", b"new")
+    original = _write(tmp_path / "source", "invoice.xlsx", b"old")
+    syncer = LocalSyncer(_make_config(), _make_manifest())
+    files = [{
+        "name": "invoice.xlsx",
+        "original_path": str(original),
+        "backup_path": str(backup),
+        "source_label": "Accounts",
+    }]
+    result = syncer.restore_files(files, "", use_original_path=True)
+    assert result["skipped"] == 1
+    assert original.read_bytes() == b"old"

@@ -413,3 +413,15 @@ class TestKeyringIntegration:
         monkeypatch.setattr(config_mod, "_keyring", None)
         cfg = ConfigManager(config_path=tmp_path / "config.yaml")
         assert cfg.key_storage_method == "env"
+
+
+def test_retention_auto_prune_defaults_on(cfg):
+    assert cfg.retention_auto_prune is True
+
+
+def test_update_retention_can_turn_auto_prune_off(cfg):
+    cfg.update_retention({
+        "daily_days": 365, "weekly_days": 2555, "guard_days": 7,
+        "auto_prune": False,
+    })
+    assert cfg.retention_auto_prune is False

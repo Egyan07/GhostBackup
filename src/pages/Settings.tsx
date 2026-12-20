@@ -446,6 +446,36 @@ export default function Settings() {
             </div>
           ))}
         </div>
+        <div className="dry-run-row">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={cfg?.retention?.auto_prune !== false}
+              aria-label="Auto-prune old backups"
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, retention: { ...c.retention, auto_prune: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div className="text-primary semibold">
+              Prune automatically after each successful backup{" "}
+              <span
+                className={cfg?.retention?.auto_prune !== false ? "text-green" : "text-tertiary"}
+              >
+                {cfg?.retention?.auto_prune !== false ? "(on)" : "(off)"}
+              </span>
+            </div>
+            <div className="text-xs text-tertiary">
+              Old backup files beyond the retention periods are deleted from the SSD after a backup
+              run. Files inside the guard and immutability windows are kept.
+            </div>
+          </div>
+        </div>
         <div className="alert alert-info mb-12">
           <span className="alert-icon" aria-label="Protected" role="img">
             <Icon name="shield" size={15} />
@@ -465,6 +495,7 @@ export default function Settings() {
                   daily_days: cfg?.retention?.daily_days,
                   weekly_days: cfg?.retention?.weekly_days,
                   guard_days: cfg?.retention?.guard_days,
+                  auto_prune: cfg?.retention?.auto_prune !== false,
                 });
               } catch (e) {
                 setError(e as Error);

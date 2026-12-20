@@ -323,3 +323,19 @@ class TestHealthReport:
         )
         assert "ATTENTION" in html
         assert "corrupt or missing" in html
+
+
+def test_alert_manager_persists_to_manifest(tmp_path):
+    from manifest import ManifestDB
+    db = ManifestDB(db_path=tmp_path / "alerts.db")
+    try:
+        mgr = AlertManager(manifest=db)
+        alert = mgr.add("warn", "Disk", "Almost full", run_id=3)
+        assert mgr.unread_count() == 1
+        stored = mgr.get_all()[0]
+        assert stored["id"] == alert.id
+        assert stored["run_id"] == 3
+        assert mgr.dismiss(alert.id) is True
+        assert mgr.unread_count() == 0
+    finally:
+        db.close()

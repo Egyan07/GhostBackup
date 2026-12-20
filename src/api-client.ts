@@ -197,6 +197,7 @@ export const api = {
     dry_run: boolean;
     overwrite?: boolean;
     paths?: string[];
+    use_original_path?: boolean;
   }) => request("POST", "/restore", body) as Promise<RestoreResult>,
 
   // Config

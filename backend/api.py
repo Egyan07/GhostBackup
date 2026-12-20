@@ -164,7 +164,7 @@ async def lifespan(app: FastAPI):
     _manifest = ManifestDB()
     _config.set_manifest(_manifest)
 
-    _reporter  = Reporter(_config)
+    _reporter  = Reporter(_config, manifest=_manifest)
     _syncer    = LocalSyncer(_config, _manifest)
     _scheduler = BackupScheduler(_config, run_backup_job, reporter=_reporter)
 
@@ -294,11 +294,13 @@ class RestoreRequest(BaseModel):
     subfolder:   Optional[str] = None
     # Optional list of original_path values. Empty means restore the whole library.
     paths:       Optional[list[str]] = None
-    destination: str
+    destination: Optional[str] = None
     dry_run:     bool = True
     # Off by default: an existing file at the destination is left alone unless
     # the caller asks for it to be replaced.
     overwrite:   bool = False
+    # Write each file back to the original_path recorded at backup time.
+    use_original_path: bool = False
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -337,6 +339,7 @@ class RetentionUpdateRequest(BaseModel):
     daily_days:  int
     weekly_days: int
     guard_days:  int = 7
+    auto_prune:  Optional[bool] = None
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -594,6 +597,12 @@ async def run_backup_job(
         await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
         await _backup_manifest_to_ssd(cfg=cfg, manifest=manifest)
         await reporter.send_run_report(_active_run)
+
+        if final_status == "success" and getattr(cfg, "retention_auto_prune", True) is True:
+            try:
+                await _do_prune(cfg, syncer, reporter)
+            except Exception as prune_err:
+                logger.warning(f"Auto prune failed: {prune_err}")
 
         logger.info(f"Run #{run_id} complete — {final_status}")
 
@@ -859,6 +868,12 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
     runs = manifest.get_runs(limit=30)
     last = runs[0] if runs else None
     ssd  = get_ssd_status(cfg.ssd_path)
+    last_verify = manifest.get_last_verify()
+    if not isinstance(last_verify, dict):
+        last_verify = None
+    last_drill = manifest.get_last_drill_completion()
+    if not isinstance(last_drill, str):
+        last_drill = None
     return {
         "runs":        runs,
         "last_run":    last,
@@ -870,6 +885,18 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
             "label": f"Daily at {cfg.schedule_time} {cfg.timezone}",
         },
         "active_run":  _get_active_run_snapshot(),
+        "protection": {
+            "encryption_enabled": bool(cfg.encryption_enabled),
+            "secondary_ssd":      bool(cfg.secondary_ssd_path),
+            "last_verify":        last_verify,
+            "last_drill":         last_drill,
+            "retention": {
+                "daily_days":  cfg.retention_daily_days,
+                "weekly_days": cfg.retention_weekly_days,
+                "guard_days":  cfg.retention_guard_days,
+                "auto_prune":  bool(getattr(cfg, "retention_auto_prune", True)),
+            },
+        },
     }
 
 
@@ -1078,31 +1105,50 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
         raise_gb("GB-E041", 404)
 
     # Validate destination path to prevent path traversal
-    raw_dest = req.destination
-    if "\x00" in raw_dest:
-        raise_gb("GB-E042")
-    if ".." in Path(raw_dest).parts:
-        raise_gb("GB-E042")
-    dest_resolved = Path(raw_dest).resolve()
-    # Block non-absolute or suspicious paths on Windows
-    if os.name == "nt":
-        drive = dest_resolved.drive
-        if not drive or not drive[0].isalpha():
+    use_original = req.use_original_path
+    dest_root = None
+    if use_original:
+        dest_label = "Original locations"
+    else:
+        raw_dest = req.destination or ""
+        if not raw_dest.strip():
             raise_gb("GB-E042")
+        if "\x00" in raw_dest:
+            raise_gb("GB-E042")
+        if ".." in Path(raw_dest).parts:
+            raise_gb("GB-E042")
+        dest_resolved = Path(raw_dest).resolve()
+        # Block non-absolute or suspicious paths on Windows
+        if os.name == "nt":
+            drive = dest_resolved.drive
+            if not drive or not drive[0].isalpha():
+                raise_gb("GB-E042")
+        dest_root = Path(dest_resolved)
+        dest_label = raw_dest
 
-    dest_root = Path(dest_resolved)
     if req.dry_run:
         sources = syncer._config.get_enabled_sources()
-        preview = [
-            {"name": f["name"], "size": f.get("size", 0),
-             "path": f["backup_path"],
-             "exists": (dest_root / restore_rel_path(f, sources)).resolve().exists()}
-            for f in files
-        ]
+        if use_original:
+            preview = []
+            for f in files:
+                original = (f.get("original_path") or "").strip()
+                preview.append({
+                    "name": f["name"], "size": f.get("size", 0),
+                    "path": f["backup_path"],
+                    "exists": bool(original) and Path(original).exists(),
+                })
+        else:
+            assert dest_root is not None
+            preview = [
+                {"name": f["name"], "size": f.get("size", 0),
+                 "path": f["backup_path"],
+                 "exists": (dest_root / restore_rel_path(f, sources)).resolve().exists()}
+                for f in files
+            ]
         return {
             "dry_run":          True,
             "files_to_restore": len(files),
-            "destination":      req.destination,
+            "destination":      dest_label,
             "existing_files":   sum(1 for p in preview if p["exists"]),
             "files":            preview,
         }
@@ -1116,17 +1162,18 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
     try:
         result = await loop.run_in_executor(
             None, lambda: syncer.restore_files(
-                files, req.destination, overwrite=req.overwrite
+                files, req.destination or "", overwrite=req.overwrite,
+                use_original_path=req.use_original_path,
             )
         )
         manifest.record_drill(
             restore_run_id=req.run_id,
-            notes=f"Restore of run #{req.run_id} to {req.destination}",
+            notes=f"Restore of run #{req.run_id} to {dest_label}",
         )
         skipped = result.get("skipped", 0)
         message = (
             f"Restore complete — {result.get('restored', 0)} files "
-            f"written to {req.destination}"
+            f"written to {dest_label}"
         )
         if skipped:
             message += (
@@ -1139,7 +1186,7 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
             "files_count":   result.get("restored", 0),
             "files_skipped": skipped,
             "files_failed":  result.get("failed", 0),
-            "destination":   req.destination,
+            "destination":   dest_label,
             "errors":        result.get("errors", []),
         }
     except Exception as e:
