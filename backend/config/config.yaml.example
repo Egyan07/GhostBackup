@@ -26,6 +26,7 @@ performance:
 
 backup:
   verify_checksums: true
+  vss_enabled: true          # Snapshot open files through the VSS service
   version_count: 5
   exclude_patterns:
     - "~$*"

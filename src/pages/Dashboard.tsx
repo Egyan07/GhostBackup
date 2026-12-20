@@ -175,6 +175,28 @@ export default function Dashboard() {
               </div>
             </div>
             <div className="register-cell">
+              <div className="register-label">Open files (VSS)</div>
+              <div className="register-sub">
+                {protection?.vss ? (
+                  !protection.vss.enabled ? (
+                    <span className="pill pill-idle">Snapshot off</span>
+                  ) : protection.vss.available ? (
+                    <span className="pill pill-success" title={protection.vss.reason}>
+                      Service installed
+                    </span>
+                  ) : protection.vss.supported ? (
+                    <span className="pill pill-partial" title={protection.vss.reason}>
+                      Service not installed
+                    </span>
+                  ) : (
+                    <span className="pill pill-idle">Windows only</span>
+                  )
+                ) : (
+                  "—"
+                )}
+              </div>
+            </div>
+            <div className="register-cell">
               <div className="register-label">Last verification</div>
               <div className="register-sub mono text-primary">
                 {lastVerify ? lastVerify.ran_at.slice(0, 16).replace("T", " ") : "Not run yet"}

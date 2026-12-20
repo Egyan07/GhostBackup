@@ -328,3 +328,83 @@ class TestRunBackupJobSourceFiltering:
         assert syncer.scan_source.call_count == 1
         scanned_label = syncer.scan_source.call_args[0][0]["label"]
         assert scanned_label == "Accounts"
+
+
+class TestRunBackupJobVss:
+    def setup_method(self):
+        _reset()
+
+    def test_vss_snapshot_is_used_and_cleaned_up(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        cfg.vss_enabled = True
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(changed_files=[], skipped=0)
+        reporter = _make_reporter()
+        scheduler = _make_scheduler()
+        started = []
+        stopped = []
+
+        class FakeSession:
+            def __init__(self, paths, enabled=True):
+                self.paths = paths
+                self.reason = ""
+
+            def start(self):
+                started.append(self.paths)
+                return {"C:\\": r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy1"}
+
+            def stop(self):
+                stopped.append(True)
+
+        with patch("api.ShadowSession", FakeSession), \
+             patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer, scheduler=scheduler,
+            ))
+
+        assert started == [[str(src)]]
+        syncer.set_shadow_map.assert_called_once()
+        assert stopped == [True]
+        syncer.clear_shadow_map.assert_called()
+        messages = [str(call.args[2]) for call in manifest.log.call_args_list]
+        assert any("VSS snapshot ready" in m for m in messages)
+
+    def test_vss_unavailable_is_logged_and_copy_continues(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        cfg.vss_enabled = True
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(changed_files=[], skipped=0)
+        reporter = _make_reporter()
+        scheduler = _make_scheduler()
+
+        class FakeSession:
+            def __init__(self, paths, enabled=True):
+                self.reason = "VSS snapshot service is not installed."
+
+            def start(self):
+                return {}
+
+            def stop(self):
+                pass
+
+        with patch("api.ShadowSession", FakeSession), \
+             patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer, scheduler=scheduler,
+            ))
+
+        syncer.set_shadow_map.assert_not_called()
+        messages = [str(call.args[2]) for call in manifest.log.call_args_list]
+        assert any("VSS snapshot unavailable" in m for m in messages)
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["status"] == "success"

@@ -21,6 +21,7 @@ import xxhash
 
 from config import ConfigManager
 from manifest import ManifestDB
+from vss import map_to_shadow
 
 logger = logging.getLogger("syncer")
 
@@ -276,8 +277,13 @@ def _hash_bytes(data: bytes) -> str:
 
 
 def _extended_path(p: Path) -> str:
+    s = str(p)
+    # Shadow-copy device paths already carry the \\?\ prefix. Resolving them
+    # can rewrite the GLOBALROOT path, so pass them through unchanged.
+    if s.startswith(WIN_PATH_PREFIX):
+        return s
     s = str(p.resolve())
-    if os.name == "nt" and not s.startswith("\\\\?\\"):
+    if os.name == "nt" and not s.startswith(WIN_PATH_PREFIX):
         return WIN_PATH_PREFIX + s
     return s
 
@@ -331,7 +337,25 @@ class LocalSyncer:
             salt=config.hkdf_salt,
             require_encryption=config.encryption_config_enabled,
         )
+        self._shadow_map: dict[str, str] = {}
         self._cleanup_orphan_tmp_files()
+
+    # ── VSS snapshot mapping ─────────────────────────────────────────────────
+
+    def set_shadow_map(self, shadow_map: dict[str, str]) -> None:
+        """Map drive roots to VSS snapshot device paths for this run."""
+        self._shadow_map = {
+            str(k).lower(): str(v) for k, v in (shadow_map or {}).items()
+        }
+
+    def clear_shadow_map(self) -> None:
+        self._shadow_map = {}
+
+    def _read_path(self, path: Path) -> Path:
+        if not self._shadow_map:
+            return path
+        mapped = map_to_shadow(str(path), self._shadow_map)
+        return Path(mapped) if mapped else path
 
     @property
     def encryption_active(self) -> bool:
@@ -387,15 +411,25 @@ class LocalSyncer:
         if not src_path.exists():
             raise FileNotFoundError(f"Source folder not found: {src_path}")
 
+        scan_root = self._read_path(src_path)
+        if not scan_root.exists():
+            logger.warning(
+                f"[VSS] Snapshot path for {label} is missing ({scan_root}); "
+                f"reading the live folder instead"
+            )
+            scan_root = src_path
+
         changed  = []
         skipped  = 0
         patterns = self._config.exclude_patterns
         max_size = self._config.max_file_size_bytes
 
-        for entry in src_path.rglob("*"):
+        for entry in scan_root.rglob("*"):
             if not entry.is_file():
                 continue
-            rel = str(entry.relative_to(src_path))
+            rel_path  = entry.relative_to(scan_root)
+            rel       = str(rel_path)
+            original  = src_path / rel_path
             if _should_exclude(rel, patterns):
                 skipped += 1
                 continue
@@ -416,7 +450,7 @@ class LocalSyncer:
             file_hash = None
             cached = None
             if not force_full:
-                cached = self._manifest.get_file_hash(str(entry))
+                cached = self._manifest.get_file_hash(str(original))
                 if cached and abs(cached["mtime"] - mtime) < 0.001 and cached["size"] == size:
                     try:
                         file_hash = _hash_file(entry, self._config.chunk_size_bytes)
@@ -439,16 +473,16 @@ class LocalSyncer:
 
             # Content path: skip if hash matches even if mtime drifted
             if not force_full:
-                cached = cached or self._manifest.get_file_hash(str(entry))
+                cached = cached or self._manifest.get_file_hash(str(original))
                 if cached and cached["xxhash"] == file_hash:
-                    self._manifest.save_file_hash(str(entry), file_hash, mtime, size)
+                    self._manifest.save_file_hash(str(original), file_hash, mtime, size)
                     skipped += 1
                     continue
 
             changed.append({
                 "source_label":  label,
                 "name":          entry.name,
-                "original_path": str(entry),
+                "original_path": str(original),
                 "rel_path":      rel,
                 "size":          size,
                 "mtime":         mtime,
@@ -478,6 +512,7 @@ class LocalSyncer:
         label    = file_meta["source_label"]
         rel_path = file_meta["rel_path"]
         src      = Path(file_meta["original_path"])
+        read_src = self._read_path(src)
         # One folder per run keeps the previous copy until prune removes it.
         dest     = ssd_root / _sanitise_label(label) / f"run_{run_id}" / rel_path
         dest_tmp = dest.with_suffix(dest.suffix + ".ghosttmp")
@@ -488,10 +523,10 @@ class LocalSyncer:
         try:
             if self._crypto.enabled:
                 self._crypto.encrypt_chunks(
-                    Path(_extended_path(src)), dest_tmp, chunk, on_progress
+                    Path(_extended_path(read_src)), dest_tmp, chunk, on_progress
                 )
             else:
-                with open(_extended_path(src), "rb") as fsrc, \
+                with open(_extended_path(read_src), "rb") as fsrc, \
                      open(_extended_path(dest_tmp), "wb") as fdst:
                     while True:
                         buf = fsrc.read(chunk)
@@ -522,7 +557,7 @@ class LocalSyncer:
                 )
 
         try:
-            shutil.copystat(_extended_path(src), _extended_path(dest))
+            shutil.copystat(_extended_path(read_src), _extended_path(dest))
         except OSError:
             pass
 

@@ -612,6 +612,16 @@ class TestDashboard:
         assert "next_run" in data
 
 
+class TestVssStatus:
+    def test_vss_status_endpoint_returns_availability(self, client):
+        r = client.get("/vss/status")
+        assert r.status_code == 200
+        data = r.json()
+        assert "available" in data
+        assert "enabled" in data
+        assert "reason" in data
+
+
 class TestSsdStatus:
     def test_ssd_status_returns_200(self, client):
         r = client.get("/ssd/status")

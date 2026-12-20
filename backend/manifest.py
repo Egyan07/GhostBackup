@@ -637,7 +637,7 @@ class ManifestDB:
                 (datetime.now(timezone.utc).isoformat(), level, title, body, run_id),
             )
             self._conn.commit()
-            return int(cur.lastrowid)
+            return int(cur.lastrowid or 0)
 
     def get_alerts(self, include_dismissed: bool = False, limit: int = 200) -> list[dict]:
         sql = "SELECT * FROM alerts"

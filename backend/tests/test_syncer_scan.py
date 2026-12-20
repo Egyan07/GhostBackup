@@ -236,3 +236,64 @@ class TestScanSourceSizeLimit:
         _write(source_dir, "small.xlsx", b"A" * 100)
         changed, _ = s.scan_source({"label": "T", "path": str(source_dir)})
         assert len(changed) == 1
+
+
+# ── VSS shadow mapping ────────────────────────────────────────────────────────
+
+def test_scan_and_copy_read_from_shadow_snapshot(tmp_path, monkeypatch):
+    """Files come from the snapshot, but original paths and destinations stay live."""
+    import syncer as syncer_module
+
+    source = tmp_path / "live"
+    source.mkdir()
+    live_file = _write(source, "Clients/2024/invoice.xlsx", b"live-data")
+
+    shadow = tmp_path / "shadow"
+    _write(shadow, "Clients/2024/invoice.xlsx", b"snapshot-data")
+
+    def fake_map(path, _mapping):
+        p = Path(path)
+        try:
+            rel = p.relative_to(source)
+        except ValueError:
+            return None
+        return str(shadow / rel)
+
+    monkeypatch.setattr(syncer_module, "map_to_shadow", fake_map)
+
+    cfg = _make_config()
+    cfg.ssd_path = str(tmp_path / "ssd")
+    cfg.secondary_ssd_path = ""
+    cfg.verify_checksums = True
+    s = LocalSyncer(config=cfg, manifest=_make_manifest())
+    s.set_shadow_map({"/": str(shadow)})
+
+    changed, skipped = s.scan_source({"label": "Accounts", "path": str(source)})
+    assert skipped == 0
+    assert len(changed) == 1
+    assert changed[0]["original_path"] == str(live_file)
+    assert changed[0]["rel_path"].replace("\\", "/") == "Clients/2024/invoice.xlsx"
+
+    backup_path = s.copy_file(changed[0], run_id=7)
+    assert Path(backup_path).read_bytes() == b"snapshot-data"
+    assert live_file.read_bytes() == b"live-data"
+
+    s.clear_shadow_map()
+    assert s._read_path(live_file) == live_file
+
+
+def test_scan_falls_back_to_live_folder_when_shadow_root_is_missing(tmp_path, monkeypatch):
+    import syncer as syncer_module
+
+    source = tmp_path / "live"
+    _write(source, "a.txt", b"live")
+
+    monkeypatch.setattr(
+        syncer_module, "map_to_shadow",
+        lambda path, _m: str(tmp_path / "missing-shadow"),
+    )
+    s = LocalSyncer(config=_make_config(), manifest=_make_manifest())
+    s.set_shadow_map({"/": str(tmp_path / "missing-shadow")})
+    changed, _ = s.scan_source({"label": "Test", "path": str(source)})
+    assert len(changed) == 1
+    assert changed[0]["name"] == "a.txt"

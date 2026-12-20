@@ -4,6 +4,8 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 const apiMocks = vi.hoisted(() => ({
   updateSite: vi.fn(),
   getConfig: vi.fn(),
+  updateConfig: vi.fn(),
+  vssStatus: vi.fn(),
   addSite: vi.fn(),
   removeSite: vi.fn(),
 }));
@@ -12,7 +14,8 @@ vi.mock("../api-client", () => ({
   default: {
     getConfig: apiMocks.getConfig,
     updateSite: apiMocks.updateSite,
-    updateConfig: vi.fn(),
+    updateConfig: apiMocks.updateConfig,
+    vssStatus: apiMocks.vssStatus,
     addSite: apiMocks.addSite,
     removeSite: apiMocks.removeSite,
     startRun: vi.fn(),
@@ -29,8 +32,18 @@ describe("BackupConfig", () => {
       ssd_path: "",
       schedule: { time: "08:00", timezone: "Europe/London" },
       performance: { concurrency: 4, max_file_size_gb: 5 },
-      backup: { verify_checksums: true, exclude_patterns: [] },
+      backup: { verify_checksums: true, vss_enabled: true, exclude_patterns: [] },
       sources: [{ label: "Accounts", path: "/data/accounts", enabled: true }],
+    });
+    apiMocks.updateConfig.mockResolvedValue({});
+    apiMocks.vssStatus.mockResolvedValue({
+      enabled: true,
+      supported: true,
+      installed: true,
+      available: true,
+      reason: "",
+      running: true,
+      service_version: "0.1.0",
     });
   });
 
@@ -98,6 +111,21 @@ describe("BackupConfig", () => {
     await waitFor(() => {
       expect(screen.getByText(/No source folders added yet/)).toBeTruthy();
     });
+  });
+
+  it("shows VSS service status and includes the toggle when saving", async () => {
+    render(<BackupConfig />);
+
+    const toggle = await screen.findByRole("checkbox", { name: "Snapshot open files (VSS)" });
+    await waitFor(() => expect(screen.getByText(/VSS service ready/)).toBeTruthy());
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0]);
+
+    await waitFor(() =>
+      expect(apiMocks.updateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ vss_enabled: false })
+      )
+    );
   });
 
   it("persists source toggle changes through the API", async () => {

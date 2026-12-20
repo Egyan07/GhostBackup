@@ -32,9 +32,20 @@ export interface DashboardData {
   protection?: DashboardProtection;
 }
 
+export interface VssStatus {
+  enabled: boolean;
+  supported: boolean;
+  installed: boolean;
+  available: boolean;
+  reason: string;
+  running?: boolean;
+  service_version?: string;
+}
+
 export interface DashboardProtection {
   encryption_enabled: boolean;
   secondary_ssd: boolean;
+  vss?: VssStatus;
   last_verify: {
     ran_at: string;
     verified: number;
@@ -105,7 +116,11 @@ export interface BackupConfig {
   hkdf_salt_active?: boolean;
   schedule?: { time?: string; timezone?: string };
   performance?: { concurrency?: number; max_file_size_gb?: number };
-  backup?: { verify_checksums?: boolean; exclude_patterns?: string[] };
+  backup?: {
+    verify_checksums?: boolean;
+    vss_enabled?: boolean;
+    exclude_patterns?: string[];
+  };
   sources?: SourceFolder[];
   sites?: SourceFolder[];
   smtp?: SmtpConfig;

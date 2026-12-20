@@ -206,9 +206,9 @@ class AlertManager:
 
     def get_all(self, include_dismissed: bool = False) -> list[dict]:
         if self._manifest is not None:
-            return self._manifest.get_alerts(
+            return list(self._manifest.get_alerts(
                 include_dismissed=include_dismissed, limit=self.MAX_ALERTS
-            )
+            ))
         alerts = list(self._alerts)
         if not include_dismissed:
             alerts = [a for a in alerts if not a.dismissed]
@@ -216,7 +216,7 @@ class AlertManager:
 
     def dismiss(self, alert_id: int) -> bool:
         if self._manifest is not None:
-            return self._manifest.dismiss_alert(alert_id)
+            return bool(self._manifest.dismiss_alert(alert_id))
         for a in self._alerts:
             if a.id == alert_id:
                 a.dismissed = True
@@ -225,7 +225,7 @@ class AlertManager:
 
     def dismiss_all(self) -> int:
         if self._manifest is not None:
-            return self._manifest.dismiss_all_alerts()
+            return int(self._manifest.dismiss_all_alerts())
         count = sum(1 for a in self._alerts if not a.dismissed)
         for a in self._alerts:
             a.dismissed = True
@@ -233,7 +233,7 @@ class AlertManager:
 
     def unread_count(self) -> int:
         if self._manifest is not None:
-            return self._manifest.unread_alert_count()
+            return int(self._manifest.unread_alert_count())
         return sum(1 for a in self._alerts if not a.dismissed)
 
 

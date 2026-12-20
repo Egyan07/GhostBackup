@@ -3,7 +3,7 @@ import api from "../api-client";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { BackupConfig as BackupConfigType, SsdStorage } from "../types";
+import type { BackupConfig as BackupConfigType, SsdStorage, VssStatus } from "../types";
 
 function SsdDriveStatus({ path }: { path?: string }) {
   const [status, setStatus] = useState<SsdStorage | null>(null);
@@ -78,6 +78,7 @@ export default function BackupConfig() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const [vss, setVss] = useState<VssStatus | null>(null);
   const [newEx, setNewEx] = useState("");
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolder, setNewFolder] = useState({ label: "", path: "", enabled: true });
@@ -93,6 +94,10 @@ export default function BackupConfig() {
         setError(e as Error);
         setLoading(false);
       });
+    api
+      .vssStatus?.()
+      .then(setVss)
+      .catch(() => setVss(null));
   }, []);
 
   if (loading) return <LoadingState />;
@@ -105,6 +110,7 @@ export default function BackupConfig() {
     concurrency: c.performance?.concurrency,
     max_file_size_gb: c.performance?.max_file_size_gb,
     verify_checksums: c.backup?.verify_checksums,
+    vss_enabled: c.backup?.vss_enabled,
     exclude_patterns: c.backup?.exclude_patterns,
   });
 
@@ -345,6 +351,43 @@ export default function BackupConfig() {
               </div>
             </div>
           </div>
+          <div className="flex items-center gap-12 mt-12">
+            <label className="toggle">
+              <input
+                type="checkbox"
+                aria-label="Snapshot open files (VSS)"
+                checked={cfg.backup?.vss_enabled ?? true}
+                onChange={(e) =>
+                  setCfg((c) =>
+                    c ? { ...c, backup: { ...c.backup, vss_enabled: e.target.checked } } : c
+                  )
+                }
+              />
+              <span className="toggle-track" />
+              <span className="toggle-thumb" />
+            </label>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Snapshot open files (VSS)</div>
+              <div className="text-xs text-tertiary">
+                Reads open accounting files from a read-only Windows snapshot. Needs the GhostBackup
+                VSS service.
+              </div>
+            </div>
+          </div>
+          {vss && (cfg.backup?.vss_enabled ?? true) && !vss.available && (
+            <div className="alert alert-warn mt-12">
+              <span className="alert-icon" aria-label="Warning" role="img">
+                <Icon name="alert" size={15} />
+              </span>
+              <span>{vss.reason || "VSS snapshot service is not available."}</span>
+            </div>
+          )}
+          {vss && (cfg.backup?.vss_enabled ?? true) && vss.available && (
+            <div className="text-xs text-tertiary mt-8">
+              VSS service ready{vss.service_version ? ` · version ${vss.service_version}` : ""}.
+              Open files are copied from the snapshot. Locked-file retry stays on as a fallback.
+            </div>
+          )}
         </div>
       </div>
 

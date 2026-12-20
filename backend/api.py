@@ -40,6 +40,7 @@ from reporter import Reporter, AlertLevel, build_health_report_html
 from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
+from vss import ShadowSession, cleanup_stale_snapshots, vss_status
 from errors import raise_gb
 
 logging.basicConfig(
@@ -193,6 +194,16 @@ async def lifespan(app: FastAPI):
     # ── Startup spot-check (non-blocking) ────────────────────────────────────
     asyncio.create_task(_startup_spot_check(_syncer, _manifest, _reporter))
 
+    async def _cleanup_vss_task() -> None:
+        try:
+            removed = await asyncio.to_thread(cleanup_stale_snapshots)
+            if removed:
+                logger.info(f"Removed {removed} stale VSS snapshot(s) from a previous run")
+        except Exception as vss_err:
+            logger.debug(f"VSS startup cleanup skipped: {vss_err}")
+
+    asyncio.create_task(_cleanup_vss_task())
+
     # ── Background SSD health polling ─────────────────────────────────────────
     _ssd_poll_stop = asyncio.Event()
 
@@ -311,6 +322,7 @@ class ConfigUpdateRequest(BaseModel):
     concurrency:               Optional[int]       = None
     max_file_size_gb:          Optional[int]       = None
     verify_checksums:          Optional[bool]      = None
+    vss_enabled:               Optional[bool]      = None
     exclude_patterns:          Optional[list[str]] = None
     watcher_enabled:           Optional[bool]      = None
     circuit_breaker_threshold: Optional[float]     = None
@@ -411,6 +423,7 @@ async def run_backup_job(
     if scheduler:
         scheduler.set_current_run_id(run_id)
 
+    shadow_session: Optional[ShadowSession] = None
     try:
         target_sources = [
             s for s in cfg.get_enabled_sources()
@@ -419,6 +432,21 @@ async def run_backup_job(
 
         if not target_sources:
             raise RuntimeError("No enabled source folders configured")
+
+        if getattr(cfg, "vss_enabled", False) is True:
+            shadow_session = ShadowSession([s["path"] for s in target_sources])
+            shadow_map = await asyncio.to_thread(shadow_session.start)
+            if shadow_map:
+                syncer.set_shadow_map(shadow_map)
+                for volume, device in sorted(shadow_map.items()):
+                    manifest.log(run_id, "INFO", f"VSS snapshot ready for {volume}")
+                    logger.info(f"VSS snapshot ready for {volume}: {device}")
+            else:
+                manifest.log(
+                    run_id, "WARN",
+                    f"VSS snapshot unavailable: {shadow_session.reason}",
+                )
+                logger.warning(f"VSS snapshot unavailable: {shadow_session.reason}")
 
         total_sources = len(target_sources)
         executor      = ThreadPoolExecutor(max_workers=cfg.concurrency)
@@ -619,6 +647,16 @@ async def run_backup_job(
             level="critical", title="GhostBackup fatal error",
             body=str(fatal_err), run_id=run_id, send_email=True,
         )
+    finally:
+        if shadow_session is not None:
+            try:
+                await asyncio.to_thread(shadow_session.stop)
+            except Exception as stop_err:
+                logger.warning(f"VSS snapshot cleanup failed: {stop_err}")
+        try:
+            syncer.clear_shadow_map()
+        except Exception:
+            pass
 
 
 async def _retry_locked_files(
@@ -861,6 +899,12 @@ async def ssd_status(cfg: ConfigManager = Depends(provide_config)):
     return get_ssd_status(cfg.ssd_path)
 
 
+@app.get("/vss/status")
+async def get_vss_status(cfg: ConfigManager = Depends(provide_config)):
+    enabled = bool(getattr(cfg, "vss_enabled", True))
+    return await asyncio.to_thread(vss_status, enabled, True)
+
+
 @app.get("/dashboard")
 async def dashboard(cfg: ConfigManager = Depends(provide_config),
                     manifest: ManifestDB = Depends(get_manifest),
@@ -888,6 +932,7 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
         "protection": {
             "encryption_enabled": bool(cfg.encryption_enabled),
             "secondary_ssd":      bool(cfg.secondary_ssd_path),
+            "vss":               vss_status(bool(getattr(cfg, "vss_enabled", True))),
             "last_verify":        last_verify,
             "last_drill":         last_drill,
             "retention": {

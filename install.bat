@@ -52,7 +52,7 @@ echo  [OK] Node.js v!NODEVER!
 echo.
 
 REM ── Step 1: Python virtual environment ────────────────────────────────────
-echo  [1/4] Creating Python virtual environment...
+echo  [1/5] Creating Python virtual environment...
 python -m venv .venv
 if errorlevel 1 (
     echo  [ERROR] Failed to create virtual environment.
@@ -60,7 +60,7 @@ if errorlevel 1 (
 )
 
 REM ── Step 2: Python packages ────────────────────────────────────────────────
-echo  [2/4] Installing Python packages ^(this may take a minute^)...
+echo  [2/5] Installing Python packages ^(this may take a minute^)...
 call .venv\Scripts\activate.bat
 pip install -r backend\requirements.txt -q
 if errorlevel 1 (
@@ -69,15 +69,31 @@ if errorlevel 1 (
 )
 
 REM ── Step 3: Node packages ─────────────────────────────────────────────────
-echo  [3/4] Installing Node packages...
+echo  [3/5] Installing Node packages...
 call npm install --legacy-peer-deps --silent
 if errorlevel 1 (
     echo  [ERROR] npm install failed. Check your internet connection and try again.
     pause & exit /b 1
 )
 
-REM ── Step 4: Configure paths and generate encryption key ───────────────────
-echo  [4/4] Configuring GhostBackup...
+REM ── Step 4: VSS snapshot service ──────────────────────────────────────────
+echo  [4/5] Building VSS snapshot service...
+cargo --version >nul 2>&1
+if errorlevel 1 (
+    echo  [WARN] Rust not found. VSS service will not be installed.
+    echo         Open-file snapshots need Rust: https://rustup.rs
+) else (
+    cargo build --release --manifest-path vss-service\Cargo.toml
+    if errorlevel 1 (
+        echo  [WARN] VSS service build failed. Locked files will use the retry fallback.
+    ) else (
+        echo  Installing VSS service ^(Windows will ask for administrator rights^)...
+        powershell -NoProfile -ExecutionPolicy Bypass -File "vss-service\install-vss-service.ps1" -ExePath "vss-service\target\release\ghostbackup-vss.exe"
+    )
+)
+
+REM ── Step 5: Configure paths and generate encryption key ───────────────────
+echo  [5/5] Configuring GhostBackup...
 echo.
 python backend\setup_helper.py
 if errorlevel 1 (

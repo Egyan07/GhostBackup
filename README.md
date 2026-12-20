@@ -24,7 +24,7 @@ The alert email looks like this. Nothing is sent unless SMTP is on.
 
 **Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It installs the app and adds the desktop and Start menu shortcuts.
 
-**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, and an SSD with room for the backups.
+**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust (for the VSS snapshot service), and an SSD with room for the backups. Without Rust the app still runs, but open-file snapshots are off.
 
 ```bat
 git clone https://github.com/Egyan07/GhostBackup.git
@@ -37,11 +37,12 @@ start.bat
 
 ## What a run does
 
-1. The backup reads the source folders and finds new and changed files.
-2. Each file is encrypted with AES-256-GCM as a stream, so memory use stays flat on large files. Every file gets its own nonce, and the header carries a version and the key fingerprint.
-3. The encrypted file goes to the primary SSD, then to the second SSD if you configured one. The original stays where it is.
-4. The copy is hashed with xxhash and compared with the hash taken at the source. A mismatch fails that file and raises an alert.
-5. Every file result, run and config change goes into SQLite. The Logs page exports the run history as CSV.
+1. On Windows, the app asks the GhostBackupVSS service for a read-only volume snapshot. Files are read from the snapshot, so open files such as QuickBooks `.QBW` are copied in a consistent state. If the service is off or missing, the backup reads the live folders and retries locked files once after the run.
+2. The backup reads the source folders and finds new and changed files.
+3. Each file is encrypted with AES-256-GCM as a stream, so memory use stays flat on large files. Every file gets its own nonce, and the header carries a version and the key fingerprint.
+4. The encrypted file goes to the primary SSD, then to the second SSD if you configured one. The original stays where it is.
+5. The copy is hashed with xxhash and compared with the hash taken at the source. A mismatch fails that file and raises an alert.
+6. Every file result, run and config change goes into SQLite. The Logs page exports the run history as CSV.
 
 A run starts from the schedule in `config.yaml`, or from the file watcher when something changes. The watcher waits 15 seconds after the last change before it starts, then holds off for 120 seconds.
 
@@ -81,7 +82,7 @@ Not covered: there has been no outside security audit, the API has no TLS becaus
 
 - Windows only. There is no macOS or Linux build.
 - Local drives only. No NAS, network share or cloud target.
-- No volume snapshot (VSS). A file with an exclusive lock is retried once after the run; if it is still locked, it is not backed up that day.
+- Open-file snapshots need the GhostBackupVSS service that the installer adds. Without it, a file with an exclusive lock is retried once after the run; if it is still locked, it is not backed up that day.
 - No deduplication or compression. Each changed file is copied whole.
 - One machine, one user. There is no server mode and no multi-user access.
 - Tested up to about 50 GB. Larger libraries have not been tested.
@@ -89,7 +90,7 @@ Not covered: there has been no outside security audit, the API has no TLS becaus
 
 ## API
 
-The backend has 34 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs.
+The backend has 35 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs.
 
 <details>
 <summary>Endpoint list</summary>
@@ -100,6 +101,7 @@ The backend has 34 endpoints. Everything except `/health` needs the API key. The
 | Core | GET | `/health/deep` |
 | Core | GET | `/dashboard` |
 | Monitor | GET | `/ssd/status` |
+| Monitor | GET | `/vss/status` |
 | Monitor | GET | `/alerts` |
 | Monitor | POST | `/alerts/{alert_id}/dismiss` |
 | Monitor | POST | `/alerts/dismiss-all` |

@@ -22,7 +22,8 @@
     "dev:react": "vite --port 3000",
     "dev:electron": "wait-on http://localhost:3000 && electron . --dev",
     "build": "vite build",
-    "build:electron": "npm run build && electron-builder",
+    "build:vss": "cargo build --release --manifest-path vss-service/Cargo.toml",
+    "build:electron": "npm run build:vss && npm run build && electron-builder",
     "preview": "vite preview",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
@@ -92,6 +93,21 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "vss-service/target/release",
+        "to": "vss",
+        "filter": [
+          "ghostbackup-vss.exe"
+        ]
+      },
+      {
+        "from": "vss-service",
+        "to": "vss",
+        "filter": [
+          "install-vss-service.ps1",
+          "uninstall-vss-service.ps1"
+        ]
       }
     ],
     "win": {
@@ -110,6 +126,8 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
+      "include": "build/installer.nsh",
       "allowToChangeInstallationDirectory": true,
       "installerIcon": "assets/icon.ico",
       "installerHeaderIcon": "assets/icon.ico",

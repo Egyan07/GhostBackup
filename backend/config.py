@@ -52,6 +52,7 @@ DEFAULTS: dict = {
 
     "backup": {
         "verify_checksums": True,
+        "vss_enabled":      True,
         "version_count":    5,
         "exclude_patterns": [
             "~$*", "*.tmp", "Thumbs.db", ".DS_Store",
@@ -330,6 +331,10 @@ class ConfigManager:
         return self._data["backup"].get("verify_checksums", True)
 
     @property
+    def vss_enabled(self) -> bool:
+        return bool(self._data.get("backup", {}).get("vss_enabled", True))
+
+    @property
     def version_count(self) -> int:
         return self._data["backup"]["version_count"]
 
@@ -462,6 +467,7 @@ class ConfigManager:
             "concurrency":               ("performance", "concurrency"),
             "max_file_size_gb":          ("performance", "max_file_size_gb"),
             "verify_checksums":          ("backup",      "verify_checksums"),
+            "vss_enabled":               ("backup",      "vss_enabled"),
             # version_count is stored in config but not yet enforced by the pruner.
             # It is intentionally excluded here so the API cannot write a value
             # that would silently have no effect.

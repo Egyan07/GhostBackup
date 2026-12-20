@@ -7,12 +7,14 @@ Complete setup from scratch on the dedicated backup laptop.
 - Windows 10 or 11
 - Python 3.10 or later — [python.org](https://www.python.org/downloads/) *(tick "Add Python to PATH" during install)*
 - Node.js 22 or later — [nodejs.org](https://nodejs.org/)
+- Rust (optional, for the VSS open-file snapshot service) — [rustup.rs](https://rustup.rs)
 
-Verify both are installed before proceeding:
+Verify the tools are installed before proceeding:
 
 ```
 python --version
 node --version
+cargo --version
 ```
 
 ---

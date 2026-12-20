@@ -20,6 +20,7 @@ import type {
   SsdStorage,
   DrillStatus,
   VerifyResult,
+  VssStatus,
 } from "./types";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -224,6 +225,9 @@ export const api = {
 
   // SSD
   ssdStatus: () => request("GET", "/ssd/status") as Promise<SsdStorage>,
+
+  // VSS open-file snapshot service
+  vssStatus: () => request("GET", "/vss/status") as Promise<VssStatus>,
 
   // Alerts
   getAlerts: () => request("GET", "/alerts") as Promise<AlertData>,

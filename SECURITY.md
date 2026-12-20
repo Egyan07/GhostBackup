@@ -42,6 +42,14 @@ The following are considered valid security issues:
 - Credential or key material leakage (logs, temp files, memory dumps)
 - Remote code execution via crafted backup archives or API input
 
+## VSS Snapshot Service
+
+The `GhostBackupVSS` service runs as LocalSystem because Windows needs that right
+to create Volume Shadow Copies. It only accepts local named-pipe requests that
+carry a random token from `%ProgramData%\GhostBackup\vss.token`. Local users can
+read the token so the desktop app works without an administrator prompt. Files
+inside a snapshot keep their original Windows permissions.
+
 The following are **out of scope**:
 
 - Denial of service against the localhost-only FastAPI server

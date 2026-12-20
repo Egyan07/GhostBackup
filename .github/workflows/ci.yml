@@ -58,6 +58,20 @@ jobs:
           path: .coverage
           retention-days: 7
 
+  # ── Windows VSS service ─────────────────────────────────────────────────────
+  vss-service:
+    name: VSS Service Tests (Rust)
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run VSS service tests
+        run: cargo test --manifest-path vss-service/Cargo.toml
+
   # ── JavaScript frontend ─────────────────────────────────────────────────────
   frontend:
     name: Frontend Tests (Node ${{ matrix.node-version }})
