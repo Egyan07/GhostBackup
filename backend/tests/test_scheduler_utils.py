@@ -194,3 +194,38 @@ class TestRestoreDrillCheck:
         s, reporter = self._scheduler(None, {"started_at": started})
         asyncio.run(s._restore_drill_check())
         reporter.alert_and_notify.assert_awaited()
+
+
+class TestAutomaticVerify:
+    def _scheduler(self, last_verify):
+        syncer = MagicMock()
+        syncer.verify_backups.return_value = {
+            "verified": 4, "failed": 0, "missing": 0, "errors": [],
+        }
+        manifest = MagicMock()
+        manifest.get_last_verify.return_value = last_verify
+        reporter = MagicMock()
+        reporter.alert_and_notify = AsyncMock()
+        s = BackupScheduler(_make_config(), AsyncMock(), reporter=reporter)
+        s.set_manifest(manifest)
+        s.set_syncer(syncer)
+        return s, syncer, manifest
+
+    def test_runs_when_never_verified(self):
+        s, syncer, manifest = self._scheduler(None)
+        asyncio.run(s._verify_check())
+        syncer.verify_backups.assert_called_once()
+        manifest.record_verify.assert_called_once_with(4, 0, 0, "all")
+
+    def test_runs_when_last_verify_is_old(self):
+        from datetime import datetime, timedelta, timezone
+        ran_at = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
+        s, syncer, _ = self._scheduler({"ran_at": ran_at})
+        asyncio.run(s._verify_check())
+        syncer.verify_backups.assert_called_once()
+
+    def test_skips_when_last_verify_is_recent(self):
+        from datetime import datetime, timezone
+        s, syncer, _ = self._scheduler({"ran_at": datetime.now(timezone.utc).isoformat()})
+        asyncio.run(s._verify_check())
+        syncer.verify_backups.assert_not_called()

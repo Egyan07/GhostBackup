@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld("ghostbackup", {
   openDirectory: () => ipcRenderer.invoke("dialog:open-directory"),
   openFile: (filters) => ipcRenderer.invoke("dialog:open-file", filters),
   openInExplorer: (filePath) => ipcRenderer.invoke("shell:open-path", filePath),
+  saveReportPdf: (html, defaultName) =>
+    ipcRenderer.invoke("report:save-pdf", { html, defaultName }),
 
   // ── Credentials (values never cross the bridge) ───────────────────────────
   saveCredential: (key, value) => ipcRenderer.invoke("credentials:save", { key, value }),

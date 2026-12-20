@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   getRuns: vi.fn(),
   getRun: vi.fn(),
   getRunLogs: vi.fn(),
+  healthReportHtml: vi.fn(),
 }));
 
 vi.mock("../api-client", () => ({
@@ -24,6 +25,7 @@ vi.mock("../api-client", () => ({
     getRuns: apiMocks.getRuns,
     getRun: apiMocks.getRun,
     getRunLogs: apiMocks.getRunLogs,
+    healthReportHtml: apiMocks.healthReportHtml,
   },
 }));
 
@@ -94,6 +96,7 @@ beforeEach(() => {
   apiMocks.getRuns.mockResolvedValue([RUN_1, RUN_2]);
   apiMocks.getRun.mockResolvedValue(RUN_1_DETAIL);
   apiMocks.getRunLogs.mockResolvedValue(LOGS);
+  apiMocks.healthReportHtml.mockResolvedValue("<html>report</html>");
 });
 
 // ---------------------------------------------------------------------------
@@ -442,5 +445,23 @@ describe("LogsViewer — API calls", () => {
       expect(apiMocks.getRunLogs).toHaveBeenCalledWith(1, undefined);
       expect(apiMocks.getRun).toHaveBeenCalledWith(1);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PDF report
+// ---------------------------------------------------------------------------
+describe("LogsViewer — PDF report", () => {
+  it("fetches the report and saves it as PDF through the app bridge", async () => {
+    const save = vi.fn().mockResolvedValue({ path: "/tmp/report.pdf" });
+    window.ghostbackup = { saveReportPdf: save };
+    render(<LogsViewer />);
+    await waitFor(() => expect(screen.getByText("PDF Report")).toBeTruthy());
+    fireEvent.click(screen.getByText("PDF Report"));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith("<html>report</html>", expect.stringContaining(".pdf"))
+    );
+    expect(await screen.findByText(/Report saved to \/tmp\/report\.pdf/)).toBeTruthy();
+    delete window.ghostbackup;
   });
 });

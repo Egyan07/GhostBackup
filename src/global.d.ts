@@ -4,6 +4,10 @@ interface GhostBackupBridge {
   version(): Promise<string>;
   author(): Promise<string>;
   openDirectory(): Promise<string | null>;
+  saveReportPdf(
+    html: string,
+    defaultName?: string
+  ): Promise<{ path?: string; error?: string } | null>;
   onBackendReady(cb: () => void): (() => void) | undefined;
   onBackendCrashed(cb: (data: { exitCode: number }) => void): (() => void) | undefined;
   onAlertNew(cb: () => void): (() => void) | undefined;

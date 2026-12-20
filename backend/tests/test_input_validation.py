@@ -43,6 +43,7 @@ def _make_manifest():
     m.create_run.return_value = 1
     m.get_latest_successful_run.return_value = None
     m.get_last_drill_completion.return_value = None
+    m.get_last_verify.return_value = None
     return m
 
 

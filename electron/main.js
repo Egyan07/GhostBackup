@@ -618,6 +618,39 @@ function registerIpcHandlers() {
       return { success: false, error: err.message };
     }
   });
+
+  ipcMain.handle("report:save-pdf", async (_, { html, defaultName } = {}) => {
+    if (typeof html !== "string" || !html) return { error: "No report content" };
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: "Save Health Report",
+      defaultPath: path.join(
+        app.getPath("downloads"),
+        defaultName || "GhostBackup-Health-Report.pdf"
+      ),
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    const htmlPath = path.join(app.getPath("temp"), `ghostbackup-report-${Date.now()}.html`);
+    const pdfWindow = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true, javascript: false },
+    });
+    try {
+      fs.writeFileSync(htmlPath, html, "utf8");
+      await pdfWindow.loadFile(htmlPath);
+      const pdf = await pdfWindow.webContents.printToPDF({
+        printBackground: true,
+        pageSize: "A4",
+      });
+      fs.writeFileSync(result.filePath, pdf);
+      return { path: result.filePath };
+    } catch (err) {
+      return { error: err.message };
+    } finally {
+      pdfWindow.destroy();
+      fs.rmSync(htmlPath, { force: true });
+    }
+  });
 }
 
 // ── Error helpers ─────────────────────────────────────────────────────────────

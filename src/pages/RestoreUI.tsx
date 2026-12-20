@@ -4,7 +4,7 @@ import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { RunSummary, RestoreResult } from "../types";
+import type { RunSummary, RestoreResult, RunFile } from "../types";
 
 export default function RestoreUI() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -20,6 +20,10 @@ export default function RestoreUI() {
   const [error, setError] = useState<Error | string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingRun, setLoadingRun] = useState(false);
+  const [files, setFiles] = useState<RunFile[]>([]);
+  const [filesLoading, setFilesLoading] = useState(false);
+  const [fileSearch, setFileSearch] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
 
   useEffect(() => {
     api
@@ -36,6 +40,9 @@ export default function RestoreUI() {
   const selectRun = async (r: RunSummary) => {
     setSelLib(null);
     setResult(null);
+    setFiles([]);
+    setPicked([]);
+    setFileSearch("");
     setLoadingRun(true);
     try {
       const full = await api.getRun(r.id);
@@ -45,6 +52,40 @@ export default function RestoreUI() {
     } finally {
       setLoadingRun(false);
     }
+  };
+
+  const pickLib = (name: string) => {
+    setSelLib(selLib === name ? null : name);
+    setResult(null);
+    setPicked([]);
+    setFileSearch("");
+  };
+
+  useEffect(() => {
+    if (!sel || !selLib) {
+      setFiles([]);
+      return;
+    }
+    let cancelled = false;
+    setFilesLoading(true);
+    api
+      .getRunFiles(sel.id, selLib)
+      .then((d) => {
+        if (!cancelled) setFiles(d || []);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e as Error);
+      })
+      .finally(() => {
+        if (!cancelled) setFilesLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sel, selLib]);
+
+  const togglePicked = (path: string) => {
+    setPicked((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]));
   };
 
   const pickFolder = async () => {
@@ -69,6 +110,7 @@ export default function RestoreUI() {
         destination: dest,
         dry_run: dry,
         overwrite,
+        ...(picked.length ? { paths: picked } : {}),
       });
       setResult(r);
     } catch (e) {
@@ -79,6 +121,9 @@ export default function RestoreUI() {
   };
 
   const libs = Object.keys(sel?.folder_summary || sel?.library_summary || {});
+  const filteredFiles = fileSearch
+    ? files.filter((f) => f.name.toLowerCase().includes(fileSearch.toLowerCase()))
+    : files;
 
   return (
     <div className="flex flex-col gap-16">
@@ -161,14 +206,14 @@ export default function RestoreUI() {
                   <div
                     key={name}
                     className={`tree-item ${selLib === name ? "selected" : ""}`}
-                    onClick={() => setSelLib(selLib === name ? null : name)}
+                    onClick={() => pickLib(name)}
                     role="button"
                     tabIndex={0}
                     aria-pressed={selLib === name}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setSelLib(selLib === name ? null : name);
+                        pickLib(name);
                       }
                     }}
                   >
@@ -184,6 +229,52 @@ export default function RestoreUI() {
             )}
           </div>
         </div>
+
+        {sel && selLib && (
+          <div className="file-picker">
+            <div className="card-head mb-12" style={{ marginTop: 16 }}>
+              <div className="card-title">Files in {selLib}</div>
+              <span className="text-xs text-tertiary">
+                {picked.length
+                  ? `${picked.length} selected`
+                  : `Leave empty to restore the whole library (${files.length} files)`}
+              </span>
+            </div>
+            <div className="log-search">
+              <Icon name="search" size={14} />
+              <input
+                className="log-search-input"
+                placeholder="Search files…"
+                aria-label="Search files"
+                value={fileSearch}
+                onChange={(e) => setFileSearch(e.target.value)}
+              />
+            </div>
+            {filesLoading ? (
+              <LoadingState />
+            ) : filteredFiles.length === 0 ? (
+              <div className="empty">No files found</div>
+            ) : (
+              <div className="preview-list">
+                {filteredFiles.map((f) => (
+                  <label className="preview-row pick-row" key={f.original_path}>
+                    <span className="flex items-center gap-8">
+                      <input
+                        type="checkbox"
+                        checked={picked.includes(f.original_path)}
+                        onChange={() => togglePicked(f.original_path)}
+                      />
+                      <span className="mono text-primary preview-name">{f.name}</span>
+                    </span>
+                    <span className="mono text-xs text-tertiary">
+                      {f.size ? (f.size / 1048576).toFixed(2) + " MB" : ""}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       <section className="card">

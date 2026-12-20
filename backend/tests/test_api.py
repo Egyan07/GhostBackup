@@ -42,6 +42,7 @@ def _make_manifest():
     m.create_run.return_value = 1
     m.get_latest_successful_run.return_value = None
     m.get_last_drill_completion.return_value = None
+    m.get_last_verify.return_value = None
     return m
 
 
@@ -784,3 +785,41 @@ def test_dry_run_checks_the_folder_path_restore_will_use(client, tmp_path):
     })
     assert r.status_code == 200
     assert r.json()["existing_files"] == 1
+
+
+def test_restore_with_selected_paths_filters_files(client, tmp_path):
+    import api as api_module
+    api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
+    api_module._manifest.get_files.return_value = [
+        {"name": "one.xlsx", "size": 1, "backup_path": "/ssd/one.xlsx",
+         "original_path": "/data/Clients/one.xlsx"},
+        {"name": "two.xlsx", "size": 1, "backup_path": "/ssd/two.xlsx",
+         "original_path": "/data/Clients/two.xlsx"},
+    ]
+    r = client.post("/restore", json={
+        "run_id": 1, "library": "Clients",
+        "destination": str(tmp_path / "restore"), "dry_run": True,
+        "paths": ["/data/Clients/two.xlsx"],
+    })
+    assert r.status_code == 200
+    data = r.json()
+    assert data["files_to_restore"] == 1
+    assert data["files"][0]["name"] == "two.xlsx"
+
+
+def test_health_report_returns_html(client):
+    import api as api_module
+    api_module._manifest.get_runs.return_value = [{
+        "id": 7, "started_at": "2026-01-05T08:00:00", "status": "success",
+        "files_transferred": 12, "files_failed": 0,
+        "bytes_human": "1.2 GB", "duration_human": "2m",
+    }]
+    api_module._manifest.get_last_verify.return_value = {
+        "ran_at": "2026-01-06T03:00:00", "verified": 12, "failed": 0, "missing": 0,
+    }
+    r = client.get("/reports/health")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/html")
+    assert "GhostBackup" in r.text
+    assert "Run #7" in r.text
+    assert "12 OK" in r.text

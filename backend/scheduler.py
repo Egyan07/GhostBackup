@@ -8,7 +8,7 @@ run has completed within the expected window.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Coroutine, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -22,8 +22,41 @@ JOB_ID          = "ghostbackup_daily"
 WATCHDOG_JOB_ID = "ghostbackup_watchdog"
 MISSED_JOB_ID   = "ghostbackup_missed_check"
 DRILL_JOB_ID    = "ghostbackup_drill_check"
+VERIFY_JOB_ID   = "ghostbackup_verify_check"
 
 MISSED_BACKUP_HOURS = 36
+
+
+async def run_verification(syncer, manifest, reporter,
+                           source_label: Optional[str] = None) -> dict:
+    """Re-read backup files, raise alerts, and record the result in the manifest."""
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None, lambda: syncer.verify_backups(source_label)
+    )
+    level = "error" if (result["failed"] or result["missing"]) else "info"
+    reporter.alerts.add(
+        level,
+        "Backup verification complete",
+        f"{result['verified']} OK, {result['failed']} corrupt, {result['missing']} missing.",
+    )
+    if result["failed"] or result["missing"]:
+        await reporter.alert_and_notify(
+            level="error",
+            title="Backup integrity issue detected",
+            body=(
+                f"{result['failed']} file(s) have hash mismatches and may be corrupt. "
+                f"{result['missing']} file(s) are missing from SSD. "
+                "Run a full backup immediately."
+            ),
+            send_email=True,
+        )
+    if manifest is not None:
+        manifest.record_verify(
+            result["verified"], result["failed"], result["missing"],
+            source_label or "all",
+        )
+    return result
 
 
 class BackupScheduler:
@@ -45,6 +78,7 @@ class BackupScheduler:
         self._stall_alerted  = False
         self._missed_alerted = False
         self._manifest_ref   = None
+        self._syncer         = None
 
     def set_reporter(self, reporter) -> None:
         """Update the reporter reference after construction."""
@@ -53,6 +87,10 @@ class BackupScheduler:
     def set_manifest(self, manifest) -> None:
         """Inject ManifestDB so the missed-backup check can query run history."""
         self._manifest_ref = manifest
+
+    def set_syncer(self, syncer) -> None:
+        """Inject LocalSyncer so the weekly verify check can read backup files."""
+        self._syncer = syncer
 
     def reset_missed_alert(self) -> None:
         """Clear the missed-backup alert flag after a successful run."""
@@ -65,6 +103,7 @@ class BackupScheduler:
         self._schedule_watchdog()
         self._schedule_missed_backup_check()
         self._schedule_drill_check()
+        self._schedule_verify_check()
         self._sched.start()
         self._running = True
         logger.info(
@@ -359,6 +398,43 @@ class BackupScheduler:
 
         except Exception as e:
             logger.error(f"Restore drill check error: {e}")
+
+    # ── Automatic integrity verify ────────────────────────────────────────────
+
+    _VERIFY_INTERVAL_DAYS = 7
+
+    def _schedule_verify_check(self) -> None:
+        self._sched.add_job(
+            self._verify_check,
+            trigger="interval",
+            hours=12,
+            id=VERIFY_JOB_ID,
+            name="GhostBackup Automatic Verify",
+            replace_existing=True,
+            # Runs soon after start; it skips when a verify is not yet due.
+            next_run_time=datetime.now(timezone.utc) + timedelta(minutes=5),
+        )
+
+    async def _verify_check(self) -> None:
+        """Verify backup files when the last verification is older than a week."""
+        if not self._syncer or not self._reporter or not self._manifest_ref:
+            return
+        try:
+            last = self._manifest_ref.get_last_verify()
+            if last:
+                last_dt = datetime.fromisoformat(last["ran_at"])
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - last_dt < timedelta(
+                    days=self._VERIFY_INTERVAL_DAYS
+                ):
+                    return
+            result = await run_verification(
+                self._syncer, self._manifest_ref, self._reporter
+            )
+            logger.info(f"Automatic verification complete — {result}")
+        except Exception as e:
+            logger.error(f"Automatic verification error: {e}")
 
     # ── Utilities ─────────────────────────────────────────────────────────────
 

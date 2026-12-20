@@ -36,8 +36,8 @@ from slowapi.middleware import SlowAPIMiddleware
 
 from config import ConfigManager
 from manifest import ManifestDB
-from reporter import Reporter, AlertLevel
-from scheduler import BackupScheduler
+from reporter import Reporter, AlertLevel, build_health_report_html
+from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
 from errors import raise_gb
@@ -170,6 +170,7 @@ async def lifespan(app: FastAPI):
 
     _reporter.set_notify_callback(_desktop_notify)
     _scheduler.set_manifest(_manifest)
+    _scheduler.set_syncer(_syncer)
     _scheduler.start()
 
     loop = asyncio.get_running_loop()
@@ -291,6 +292,8 @@ class RestoreRequest(BaseModel):
     run_id:      int
     library:     str
     subfolder:   Optional[str] = None
+    # Optional list of original_path values. Empty means restore the whole library.
+    paths:       Optional[list[str]] = None
     destination: str
     dry_run:     bool = True
     # Off by default: an existing file at the destination is left alone unless
@@ -938,6 +941,28 @@ async def export_runs_csv(limit: int = Query(default=1000, ge=1, le=10000),
     )
 
 
+@app.get("/reports/health")
+async def health_report(cfg: ConfigManager = Depends(provide_config),
+                        manifest: ManifestDB = Depends(get_manifest)):
+    """Health report as a print-ready HTML page, saved to PDF by the app."""
+    runs = manifest.get_runs(limit=30)
+    meta = {
+        "version":            app.version,
+        "generated":          datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "schedule":           f"Daily at {cfg.schedule_time} ({cfg.timezone})",
+        "ssd_path":           cfg.ssd_path or "Not set",
+        "secondary_ssd_path": cfg.secondary_ssd_path or "Not set",
+        "encryption":         "Enabled" if cfg.encryption_enabled else "Disabled",
+        "retention": (
+            f"Daily {cfg.retention_daily_days} days · "
+            f"Weekly {cfg.retention_weekly_days} days"
+        ),
+        "last_verify":        manifest.get_last_verify(),
+        "last_drill":         manifest.get_last_drill_completion(),
+    }
+    return Response(content=build_health_report_html(runs, meta), media_type="text/html")
+
+
 @app.get("/runs/{run_id}/logs")
 async def get_run_logs(run_id: int, level: str = "ALL",
                        manifest: ManifestDB = Depends(get_manifest)):
@@ -1046,6 +1071,9 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
 
     files = manifest.get_files(req.run_id, library=req.library,
                                subfolder=req.subfolder)
+    if req.paths is not None:
+        wanted = set(req.paths)
+        files = [f for f in files if f.get("original_path") in wanted]
     if not files:
         raise_gb("GB-E041", 404)
 
@@ -1124,6 +1152,7 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
 @_limiter.limit("5/minute")
 async def verify_backups(request: Request,
                          source_label: Optional[str] = None,
+                         manifest: ManifestDB = Depends(get_manifest),
                          syncer: Optional[LocalSyncer] = Depends(get_syncer)):
     """
     Re-reads backed-up files and verifies hashes against the manifest.
@@ -1135,29 +1164,8 @@ async def verify_backups(request: Request,
 
     active_syncer = syncer or _syncer
     assert active_syncer is not None
-    loop   = asyncio.get_running_loop()
-    result = await loop.run_in_executor(
-        None,
-        lambda: active_syncer.verify_backups(source_label),
-    )
-    alert_level: Any = "error" if (result["failed"] or result["missing"]) else "info"
     assert _reporter is not None
-    _reporter.alerts.add(
-        alert_level,
-        "Backup verification complete",
-        f"{result['verified']} OK, {result['failed']} corrupt, {result['missing']} missing.",
-    )
-    if result["failed"] or result["missing"]:
-        await _reporter.alert_and_notify(
-            level="error",
-            title="Backup integrity issue detected",
-            body=(
-                f"{result['failed']} file(s) have hash mismatches and may be corrupt. "
-                f"{result['missing']} file(s) are missing from SSD. "
-                "Run a full backup immediately."
-            ),
-            send_email=True,
-        )
+    result = await run_verification(active_syncer, manifest, _reporter, source_label)
     logger.info(f"Verification done — {result}")
     return {
         "verified": result["verified"],

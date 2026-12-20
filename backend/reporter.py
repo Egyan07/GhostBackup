@@ -7,6 +7,7 @@ summaries and failure notifications.
 """
 
 import asyncio
+import html as _html
 import logging
 import smtplib
 import ssl
@@ -25,23 +26,34 @@ logger = logging.getLogger("reporter")
 
 REPORT_DIR = Path(__file__).parent / "reports"
 
-_HEALTH_REPORT_TEMPLATE = (
-    '<!DOCTYPE html><html><head><title>GhostBackup Health</title>'
-    '<style>'
-    'body{font-family:monospace;background:#0e0f11;color:#e8eaf0;padding:24px;margin:0}'
-    'h1{color:#7c6ff7}'
-    'table{width:100%;border-collapse:collapse;background:#13141a;border:1px solid #1e2030}'
-    'th{padding:8px 12px;border-bottom:1px solid #1e2030;text-align:left;'
-    'color:#555872;font-size:9px;letter-spacing:2px;text-transform:uppercase}'
-    'td{padding:10px 12px;border-bottom:1px solid #1e2030;color:#8b8fa8;font-size:12px}'
-    'tr:hover td{background:#1a1d26}'
-    '</style></head>'
-    '<body><h1>GhostBackup \u2014 Health</h1>'
-    '<p style="color:#555872;font-size:11px">Generated: {generated}</p>'
-    '<table><thead><tr>'
-    '<th>#</th><th>Date</th><th>Status</th><th>Files</th>'
-    '<th>Data</th><th>Duration</th><th>Errors</th>'
-    '</tr></thead><tbody>{rows}</tbody></table></body></html>'
+_HEALTH_REPORT_CSS = (
+    '@page{size:A4;margin:14mm}'
+    '*{box-sizing:border-box}'
+    'body{font-family:"Segoe UI",Arial,sans-serif;color:#12141a;margin:0;font-size:11px}'
+    '.header{background:#12141a;color:#fff;border-radius:10px;padding:20px 24px;'
+    'display:flex;justify-content:space-between;align-items:flex-end}'
+    '.brand{font-size:22px;font-weight:800;letter-spacing:-0.3px}'
+    '.brand span{color:#9b8cff}'
+    '.title{font-size:10px;text-transform:uppercase;letter-spacing:1.6px;color:#9ca3af;margin-top:2px}'
+    '.meta{text-align:right;font-size:10px;color:#9ca3af;line-height:1.6}'
+    'h2{font-size:10px;text-transform:uppercase;letter-spacing:1.2px;color:#6b7280;'
+    'margin:22px 0 8px}'
+    '.stats{display:flex;gap:10px;margin-top:16px}'
+    '.stat,.box{flex:1;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px}'
+    '.stat .k,.box .label{font-size:8.5px;text-transform:uppercase;letter-spacing:1px;'
+    'color:#6b7280;margin-bottom:4px}'
+    '.stat .v{font-size:17px;font-weight:800}'
+    '.grid{display:flex;gap:10px}'
+    '.box .value{font-size:11.5px;font-weight:600;word-break:break-all}'
+    '.box .sub{font-size:9px;color:#9ca3af;margin-top:2px}'
+    'table{width:100%;border-collapse:collapse;border:1px solid #e5e7eb;'
+    'border-radius:8px;overflow:hidden}'
+    'th{background:#f5f6fa;text-align:left;font-size:8.5px;text-transform:uppercase;'
+    'letter-spacing:1px;color:#6b7280;padding:7px 10px;border:0}'
+    'td{padding:7px 10px;border-top:1px solid #e5e7eb}'
+    '.pill{font-weight:700;font-size:9px;letter-spacing:0.6px}'
+    '.footer{margin-top:24px;padding-top:10px;border-top:1px solid #e5e7eb;'
+    'font-size:9px;color:#9ca3af;display:flex;justify-content:space-between}'
 )
 
 AlertLevel = Literal["info", "warn", "error", "critical"]
@@ -488,29 +500,107 @@ class Reporter:
                 server.login(user, password)
             server.sendmail(user, recipients, msg.as_string())
 
-    # ── Health report ─────────────────────────────────────────────────────────
 
-    def generate_health_report(self, runs: list[dict]) -> Path:
-        _run_colours = {"success": "#34d399", "partial": "#fbbf24", "failed": "#f87171"}
-        rows = "".join(
-            '<tr>'
-            f'<td>{r.get("id")}</td>'
-            f'<td>{r.get("started_at", "")[:10]}</td>'
-            f'<td style="color:{_run_colours.get(r.get("status", ""), "#8b8fa8")}">'
-            f'{r.get("status", "unknown").upper()}</td>'
-            f'<td>{r.get("files_transferred", 0)}</td>'
-            f'<td>{r.get("bytes_human", "—")}</td>'
-            f'<td>{r.get("duration_human", "—")}</td>'
-            f'<td style="color:#f87171">{r.get("files_failed", 0)}</td>'
-            '</tr>'
-            for r in runs
+# ── Health report ──────────────────────────────────────────────────────────────
+
+def _fmt_report_time(iso: Optional[str]) -> str:
+    if not iso:
+        return "—"
+    return iso[:16].replace("T", " ")
+
+
+def build_health_report_html(runs: list[dict], meta: dict) -> str:
+    """Build the self-contained health report page that the app prints to PDF."""
+    esc = _html.escape
+    ok      = sum(1 for r in runs if r.get("status") == "success")
+    partial = sum(1 for r in runs if r.get("status") == "partial")
+    failed  = sum(1 for r in runs if r.get("status") == "failed")
+    last_ok = next((r for r in runs if r.get("status") == "success"), None)
+
+    colours = {"success": "#059669", "partial": "#d97706", "failed": "#dc2626"}
+    rows = "".join(
+        "<tr>"
+        f"<td>#{esc(str(r.get('id', '')))}</td>"
+        f"<td>{esc(str(r.get('started_at', ''))[:10])}</td>"
+        f'<td><span class="pill" style="color:{colours.get(str(r.get("status", "")), "#6b7280")}">'
+        f"{esc(str(r.get('status', 'unknown')).upper())}</span></td>"
+        f"<td>{esc(str(r.get('files_transferred', 0)))}</td>"
+        f"<td>{esc(str(r.get('bytes_human', '—')))}</td>"
+        f"<td>{esc(str(r.get('duration_human', '—')))}</td>"
+        f'<td style="color:{"#dc2626" if r.get("files_failed") else "#6b7280"}">'
+        f"{esc(str(r.get('files_failed', 0)))}</td>"
+        "</tr>"
+        for r in runs
+    ) or '<tr><td colspan="7" style="text-align:center;color:#9ca3af">No runs recorded yet</td></tr>'
+
+    verify = meta.get("last_verify")
+    if isinstance(verify, dict):
+        bad = bool(verify.get("failed") or verify.get("missing"))
+        verify_html = (
+            f'<div class="value" style="color:{"#dc2626" if bad else "#059669"}">'
+            f"{verify.get('verified', 0)} OK · {verify.get('failed', 0)} corrupt · "
+            f"{verify.get('missing', 0)} missing</div>"
+            f'<div class="sub">{esc(_fmt_report_time(verify.get("ran_at")))} UTC</div>'
         )
-        ts   = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        html = (_HEALTH_REPORT_TEMPLATE
-                .replace("{generated}", ts)
-                .replace("{rows}", rows))
-        path = REPORT_DIR / f"health_{datetime.now(timezone.utc).strftime('%Y%m%d')}.html"
-        path.write_text(html, encoding="utf-8")
-        return path
+    else:
+        verify_html = '<div class="value" style="color:#6b7280">Not run yet</div>'
+
+    drill = meta.get("last_drill")
+    drill_html = (
+        f'<div class="value">{esc(_fmt_report_time(drill))}</div>'
+        if drill else '<div class="value" style="color:#6b7280">No drill recorded</div>'
+    )
+    last_ok_text = (
+        f"Run #{esc(str(last_ok.get('id', '')))} · {esc(str(last_ok.get('started_at', ''))[:10])}"
+        if last_ok else "Never"
+    )
+
+    body = (
+        '<div class="header">'
+        '<div><div class="brand">Ghost<span>Backup</span></div>'
+        '<div class="title">Health Report</div></div>'
+        f'<div class="meta">Generated {esc(str(meta.get("generated", "")))}<br>'
+        f'Version {esc(str(meta.get("version", "")))}</div></div>'
+        '<div class="stats">'
+        f'<div class="stat"><div class="k">Total runs</div><div class="v">{len(runs)}</div></div>'
+        f'<div class="stat"><div class="k">Success</div><div class="v" style="color:#059669">{ok}</div></div>'
+        f'<div class="stat"><div class="k">Partial</div><div class="v" style="color:#d97706">{partial}</div></div>'
+        f'<div class="stat"><div class="k">Failed</div><div class="v" style="color:#dc2626">{failed}</div></div>'
+        f'<div class="stat"><div class="k">Last backup</div>'
+        f'<div class="v" style="font-size:12px">{last_ok_text}</div></div>'
+        '</div>'
+        '<h2>Backup configuration</h2>'
+        '<div class="grid">'
+        f'<div class="box"><div class="label">Schedule</div>'
+        f'<div class="value">{esc(str(meta.get("schedule", "")))}</div></div>'
+        f'<div class="box"><div class="label">Primary SSD</div>'
+        f'<div class="value">{esc(str(meta.get("ssd_path", "")))}</div></div>'
+        f'<div class="box"><div class="label">Mirror SSD</div>'
+        f'<div class="value">{esc(str(meta.get("secondary_ssd_path", "")))}</div></div>'
+        '</div>'
+        '<h2>Protection status</h2>'
+        '<div class="grid">'
+        f'<div class="box"><div class="label">Encryption</div>'
+        f'<div class="value">{esc(str(meta.get("encryption", "")))}</div></div>'
+        f'<div class="box"><div class="label">Retention</div>'
+        f'<div class="value">{esc(str(meta.get("retention", "")))}</div></div>'
+        f'<div class="box"><div class="label">Last verification</div>{verify_html}</div>'
+        f'<div class="box"><div class="label">Last restore drill</div>{drill_html}</div>'
+        '</div>'
+        '<h2>Run history (last 30 runs)</h2>'
+        '<table><thead><tr>'
+        '<th>#</th><th>Date</th><th>Status</th><th>Files</th>'
+        '<th>Data</th><th>Duration</th><th>Errors</th>'
+        f'</tr></thead><tbody>{rows}</tbody></table>'
+        '<div class="footer">'
+        '<span>GhostBackup · Health Report</span>'
+        f'<span>{esc(str(meta.get("generated", "")))}</span>'
+        '</div>'
+    )
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<title>GhostBackup Health Report</title>'
+        f'<style>{_HEALTH_REPORT_CSS}</style></head><body>{body}</body></html>'
+    )
 
 

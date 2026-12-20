@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from reporter import Alert, AlertManager, Reporter
+from reporter import Alert, AlertManager, Reporter, build_health_report_html
 
 
 # ── Alert ─────────────────────────────────────────────────────────────────────
@@ -278,29 +278,26 @@ class TestSendEmail:
             assert "SMTP" in mock_send.call_args[0][0] or "Test" in mock_send.call_args[0][0]
 
 
-# ── Reporter.generate_health_report ───────────────────────────────────────────
+# ── build_health_report_html ─────────────────────────────────────────────────
 
 class TestHealthReport:
-    def test_health_report_returns_path(self, tmp_path):
-        cfg = MagicMock()
-        r   = Reporter.__new__(Reporter)
-        r._config = cfg
-        r.alerts  = AlertManager()
-        r._notify_cb = None
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        with patch("reporter.REPORT_DIR", tmp_path):
-            path = r.generate_health_report([])
-            assert path.exists()
+    def test_empty_report_is_still_complete(self):
+        html = build_health_report_html([], {"version": "3.4.2"})
+        assert "GhostBackup" in html
+        assert "No runs recorded yet" in html
 
-    def test_health_report_contains_html(self, tmp_path):
-        cfg = MagicMock()
-        r   = Reporter.__new__(Reporter)
-        r._config = cfg
-        r.alerts  = AlertManager()
-        r._notify_cb = None
-        tmp_path.mkdir(parents=True, exist_ok=True)
-        with patch("reporter.REPORT_DIR", tmp_path):
-            path = r.generate_health_report([{"id": 1, "status": "success", "started_at": "2026-01-01", "files_transferred": 5, "bytes_human": "10 MB", "duration_human": "1m", "files_failed": 0}])
-            content = path.read_text()
-            assert "GhostBackup" in content
-            assert "SUCCESS" in content
+    def test_report_contains_runs_and_status(self):
+        html = build_health_report_html(
+            [{"id": 1, "status": "success", "started_at": "2026-01-01",
+              "files_transferred": 5, "bytes_human": "10 MB",
+              "duration_human": "1m", "files_failed": 0}],
+            {"version": "3.4.2", "last_verify": {"ran_at": "2026-01-02T04:00:00",
+             "verified": 5, "failed": 0, "missing": 0}},
+        )
+        assert "SUCCESS" in html
+        assert "5 OK" in html
+        assert "Run #1" in html
+
+    def test_report_escapes_dynamic_text(self):
+        html = build_health_report_html([], {"version": "<script>"})
+        assert "<script>" not in html

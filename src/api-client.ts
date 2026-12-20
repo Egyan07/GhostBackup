@@ -12,6 +12,7 @@ import type {
   RunStatus,
   RunSummary,
   LogEntry,
+  RunFile,
   BackupConfig,
   RestoreResult,
   AlertData,
@@ -173,6 +174,20 @@ export const api = {
   getRun: (id: number) => request("GET", `/runs/${id}`) as Promise<RunSummary>,
   getRunLogs: (id: number, level?: string) =>
     request("GET", `/runs/${id}/logs`, null, level ? { level } : undefined) as Promise<LogEntry[]>,
+  getRunFiles: (id: number, library?: string) =>
+    request("GET", `/runs/${id}/files`, null, library ? { library } : undefined) as Promise<
+      RunFile[]
+    >,
+
+  // Health report
+  healthReportHtml: async (): Promise<string> => {
+    const [token, baseUrl] = await Promise.all([_getToken(), _getBaseUrl()]);
+    const res = await fetch(baseUrl + "/reports/health", {
+      headers: { "X-API-Key": token },
+    });
+    if (!res.ok) throw new ApiError(res.status, res.statusText);
+    return res.text();
+  },
 
   // Restore
   restore: (body: {
@@ -181,6 +196,7 @@ export const api = {
     destination: string;
     dry_run: boolean;
     overwrite?: boolean;
+    paths?: string[];
   }) => request("POST", "/restore", body) as Promise<RestoreResult>,
 
   // Config

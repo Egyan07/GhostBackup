@@ -405,6 +405,7 @@ describe("preload bridge API surface", () => {
     "openDirectory",
     "openFile",
     "openInExplorer",
+    "saveReportPdf",
     "saveCredential",
     "credentialStatus",
     "apiUrl",
@@ -462,6 +463,12 @@ describe("preload bridge API surface", () => {
       channel: "notify",
       args: ["Title", "Body"],
       expectedArgs: [{ title: "Title", body: "Body" }],
+    },
+    {
+      method: "saveReportPdf",
+      channel: "report:save-pdf",
+      args: ["<p>report</p>", "report.pdf"],
+      expectedArgs: [{ html: "<p>report</p>", defaultName: "report.pdf" }],
     },
   ];
 
@@ -534,6 +541,7 @@ describe("main.js IPC handler registration", () => {
 
     mockDialog = {
       showOpenDialog: vi.fn().mockResolvedValue({ canceled: false, filePaths: ["/picked/dir"] }),
+      showSaveDialog: vi.fn().mockResolvedValue({ canceled: false, filePath: "/tmp/out.pdf" }),
       showErrorBox: vi.fn(),
     };
 
@@ -549,9 +557,16 @@ describe("main.js IPC handler registration", () => {
       whenReady: vi.fn().mockReturnValue(new Promise(() => {})), // never resolve to prevent lifecycle
       isQuitting: false,
       quit: vi.fn(),
+      getPath: vi.fn().mockReturnValue("/tmp"),
     };
 
-    const mockBrowserWindow = vi.fn();
+    function mockBrowserWindow() {
+      return {
+        loadFile: vi.fn().mockResolvedValue(undefined),
+        webContents: { printToPDF: vi.fn().mockResolvedValue(Buffer.from("%PDF-1.4")) },
+        destroy: vi.fn(),
+      };
+    }
     mockBrowserWindow.getAllWindows = vi.fn().mockReturnValue([]);
 
     const mockNotification = vi.fn().mockImplementation(() => ({
@@ -612,6 +627,7 @@ describe("main.js IPC handler registration", () => {
       "shell",
       "app",
       "Notification",
+      "BrowserWindow",
       "mainWindow",
       "backendReady",
       "pythonProcess",
@@ -640,6 +656,7 @@ describe("main.js IPC handler registration", () => {
       mockShell,
       mockApp,
       mockNotification,
+      mockBrowserWindow,
       null, // mainWindow
       false, // backendReady
       null, // pythonProcess
@@ -679,6 +696,7 @@ describe("main.js IPC handler registration", () => {
     "notify",
     "startup:get",
     "startup:set",
+    "report:save-pdf",
   ];
 
   for (const channel of expectedChannels) {
@@ -795,6 +813,26 @@ describe("main.js IPC handler registration", () => {
   it("startup:set returns success status", async () => {
     const result = await registeredHandlers["startup:set"]({}, true);
     expect(result).toHaveProperty("success");
+  });
+
+  it("report:save-pdf rejects empty content", async () => {
+    const result = await registeredHandlers["report:save-pdf"]({}, { html: "" });
+    expect(result).toEqual({ error: "No report content" });
+  });
+
+  it("report:save-pdf returns null when the save dialog is canceled", async () => {
+    mockDialog.showSaveDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] });
+    const result = await registeredHandlers["report:save-pdf"]({}, { html: "<p>report</p>" });
+    expect(result).toBeNull();
+  });
+
+  it("report:save-pdf prints the html and writes a pdf file", async () => {
+    mockApp.getPath.mockReturnValue(registeredHandlers._tmpDir);
+    const pdfPath = path.join(registeredHandlers._tmpDir, "report.pdf");
+    mockDialog.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: pdfPath });
+    const result = await registeredHandlers["report:save-pdf"]({}, { html: "<p>report</p>" });
+    expect(result).toEqual({ path: pdfPath });
+    expect(fs.readFileSync(pdfPath, "utf8")).toContain("%PDF");
   });
 });
 

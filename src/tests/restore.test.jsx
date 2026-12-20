@@ -7,6 +7,7 @@ import { render, screen, waitFor, fireEvent } from "@testing-library/react";
 const apiMocks = vi.hoisted(() => ({
   getRuns: vi.fn(),
   getRun: vi.fn(),
+  getRunFiles: vi.fn(),
   restore: vi.fn(),
 }));
 
@@ -14,6 +15,7 @@ vi.mock("../api-client", () => ({
   default: {
     getRuns: apiMocks.getRuns,
     getRun: apiMocks.getRun,
+    getRunFiles: apiMocks.getRunFiles,
     restore: apiMocks.restore,
   },
 }));
@@ -77,6 +79,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.getRuns.mockResolvedValue([RUN_1, RUN_2]);
   apiMocks.getRun.mockResolvedValue(RUN_1);
+  apiMocks.getRunFiles.mockResolvedValue([]);
   apiMocks.restore.mockResolvedValue({
     files_to_restore: 10,
     files: [],
@@ -413,6 +416,32 @@ describe("RestoreUI — warning banner", () => {
     render(<RestoreUI />);
     await waitFor(() =>
       expect(screen.getByText(/Original source folders are not modified/)).toBeTruthy()
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// File picker
+// ---------------------------------------------------------------------------
+describe("RestoreUI — file picker", () => {
+  it("lists library files and restores only the picked ones", async () => {
+    apiMocks.getRunFiles.mockResolvedValue([
+      { name: "invoice.xlsx", original_path: "/data/Documents/invoice.xlsx", size: 2048 },
+      { name: "report.pdf", original_path: "/data/Documents/report.pdf", size: 4096 },
+    ]);
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText("Documents")).toBeTruthy());
+    fireEvent.click(screen.getByText("Documents"));
+    await waitFor(() => expect(screen.getByText("invoice.xlsx")).toBeTruthy());
+    expect(screen.getByText("report.pdf")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: /invoice\.xlsx/ }));
+    await waitFor(() => expect(screen.getByText("1 selected")).toBeTruthy());
+
+    fireEvent.click(screen.getByText("Run Dry-Run Preview"));
+    await waitFor(() => expect(apiMocks.restore).toHaveBeenCalledTimes(1));
+    expect(apiMocks.restore).toHaveBeenCalledWith(
+      expect.objectContaining({ paths: ["/data/Documents/invoice.xlsx"] })
     );
   });
 });

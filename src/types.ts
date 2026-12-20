@@ -119,6 +119,14 @@ export interface RetentionConfig {
   guard_days?: number;
 }
 
+export interface RunFile {
+  name: string;
+  original_path: string;
+  size?: number;
+  source_label?: string;
+  backup_path?: string;
+}
+
 export interface RestoreResult {
   dry_run: boolean;
   files_to_restore?: number;

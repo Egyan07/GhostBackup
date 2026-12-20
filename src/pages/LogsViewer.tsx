@@ -23,6 +23,8 @@ export default function LogsViewer() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportMsg, setReportMsg] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -67,6 +69,31 @@ export default function LogsViewer() {
     a.download = `run_${sel?.id}_logs.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const downloadReport = async () => {
+    setReportBusy(true);
+    setError(null);
+    setReportMsg(null);
+    try {
+      const html = await api.healthReportHtml();
+      const defaultName = `GhostBackup Health Report ${new Date().toISOString().slice(0, 10)}.pdf`;
+      if (window.ghostbackup?.saveReportPdf) {
+        const res = await window.ghostbackup.saveReportPdf(html, defaultName);
+        if (res?.path) setReportMsg(`Report saved to ${res.path}`);
+        else if (res?.error) setError(new Error(res.error));
+      } else {
+        const w = window.open("", "_blank");
+        if (!w) throw new Error("Could not open a print window");
+        w.document.write(html);
+        w.document.close();
+        w.print();
+      }
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setReportBusy(false);
+    }
   };
 
   const summary = rd
@@ -179,7 +206,20 @@ export default function LogsViewer() {
       <aside className="card run-index">
         <div className="card-head">
           <div className="card-title">Run History</div>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={downloadReport}
+            disabled={reportBusy}
+          >
+            <Icon name="download" size={12} />
+            {reportBusy ? "Preparing…" : "PDF Report"}
+          </button>
         </div>
+        {reportMsg && (
+          <div className="text-xs text-green" style={{ padding: "0 14px 10px" }}>
+            {reportMsg}
+          </div>
+        )}
         {loading ? (
           <LoadingState />
         ) : runs.length === 0 ? (

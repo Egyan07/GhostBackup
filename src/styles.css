@@ -2150,6 +2150,10 @@ select.fi {
   border-bottom: 0;
 }
 
+.pick-row {
+  cursor: pointer;
+}
+
 .preview-name {
   overflow: hidden;
   text-overflow: ellipsis;

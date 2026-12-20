@@ -398,3 +398,13 @@ def test_get_first_run_returns_the_oldest_run(db):
     first = db.create_run()
     db.create_run()
     assert db.get_first_run()["id"] == first
+
+
+def test_record_and_read_last_verify(db):
+    assert db.get_last_verify() is None
+    db.record_verify(5, 1, 0)
+    db.record_verify(6, 0, 0, "Accounts")
+    last = db.get_last_verify()
+    assert last["verified"] == 6
+    assert last["source_label"] == "Accounts"
+    assert last["ran_at"]

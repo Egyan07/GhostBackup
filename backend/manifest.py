@@ -53,7 +53,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 5
+    _SCHEMA_VERSION = 6
 
     def _migrate(self) -> None:
         with self._lock:
@@ -205,6 +205,26 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 5")
                 self._conn.commit()
                 logger.info("DB migrated to schema v5 (secondary_path)")
+                current = 5
+
+            if current < 6:
+                # v6: record each backup verification so the weekly check knows
+                # when it last ran and the health report can show it
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS verify_runs (
+                        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                        ran_at        TEXT NOT NULL,
+                        source_label  TEXT NOT NULL DEFAULT 'all',
+                        verified      INTEGER NOT NULL DEFAULT 0,
+                        failed        INTEGER NOT NULL DEFAULT 0,
+                        missing       INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_verify_ran
+                        ON verify_runs(ran_at DESC);
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 6")
+                self._conn.commit()
+                logger.info("DB migrated to schema v6 (verify_runs)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -546,6 +566,24 @@ class ManifestDB:
         with self._lock:
             row = self._conn.execute(
                 "SELECT * FROM runs ORDER BY started_at ASC, id ASC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row else None
+
+    def record_verify(self, verified: int, failed: int, missing: int,
+                      source_label: str = "all") -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO verify_runs (ran_at, source_label, verified, failed, missing) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (datetime.now(timezone.utc).isoformat(), source_label,
+                 verified, failed, missing),
+            )
+            self._conn.commit()
+
+    def get_last_verify(self) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM verify_runs ORDER BY ran_at DESC, id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
 
