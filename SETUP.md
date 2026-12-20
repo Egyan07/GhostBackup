@@ -6,7 +6,7 @@ Complete setup from scratch on the dedicated backup laptop.
 
 - Windows 10 or 11
 - Python 3.10 or later — [python.org](https://www.python.org/downloads/) *(tick "Add Python to PATH" during install)*
-- Node.js 18 or later — [nodejs.org](https://nodejs.org/)
+- Node.js 22 or later — [nodejs.org](https://nodejs.org/)
 
 Verify both are installed before proceeding:
 
@@ -35,7 +35,7 @@ install.bat
 ```
 
 The installer will:
-1. Verify Python 3.10+ and Node.js 18+ are present
+1. Verify Python 3.10+ and Node.js 22+ are present
 2. Create a Python virtual environment (`.venv`)
 3. Install all Python packages from `backend/requirements.txt`
 4. Install all Node packages via `npm install --legacy-peer-deps`
@@ -164,10 +164,10 @@ npm run dev
 
 Applies to both Option A and B:
 
-1. Open the app — the dashboard should show **Encryption: Active**
+1. Open the app — **Settings → Encryption** should show **● Encryption Active**
 2. Go to **Settings → SMTP → Send Test Email** and confirm receipt
-3. Click **Run Backup Now** and verify files appear on the SSD
-4. Go to **Settings → Verify Integrity** after the first run
+3. On **Backup Config**, click **Run Full Backup Now** and verify files appear on the SSD
+4. Go to **Settings → Verify Integrity Now** after the first run
 
 ---
 

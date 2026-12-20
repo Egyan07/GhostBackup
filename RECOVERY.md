@@ -42,7 +42,7 @@ Keep a printed copy alongside your offsite backup drive.
 1. **Stop GhostBackup** (close the app or kill the Python process)
 
 2. **Locate the database:**
-   - Default: `<install dir>/data/ghostbackup.db`
+   - Default: `backend/ghostbackup.db` (or the path in `GHOSTBACKUP_DB_PATH`)
    - Also check for WAL files: `ghostbackup.db-wal` and `ghostbackup.db-shm`
 
 3. **Attempt SQLite repair:**
@@ -131,7 +131,7 @@ Keep a printed copy alongside your offsite backup drive.
    - Restart — the app creates a fresh config from defaults
 
 4. **Reinstall without losing data:**
-   - Your data is safe in: `data/ghostbackup.db`, `.env.local`, and the SSD
+   - Your data is safe in: `backend/ghostbackup.db`, `.env.local`, and the SSD
    - Reinstall GhostBackup, then restore these files to their original locations
 
 ---

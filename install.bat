@@ -37,14 +37,14 @@ REM ── Node.js check ──────────────────�
 node --version >nul 2>&1
 if errorlevel 1 (
     echo  [ERROR] Node.js not found.
-    echo  Download Node.js 18 or newer from https://nodejs.org
+    echo  Download Node.js 22 or newer from https://nodejs.org
     pause & exit /b 1
 )
 
 for /f "tokens=* delims=v" %%v in ('node --version') do set NODEVER=%%v
 for /f "tokens=1 delims=." %%a in ("!NODEVER!") do set NODEMAJ=%%a
-if !NODEMAJ! LSS 18 (
-    echo  [ERROR] Node.js 18 or newer required ^(found v!NODEVER!^).
+if !NODEMAJ! LSS 22 (
+    echo  [ERROR] Node.js 22 or newer required ^(found v!NODEVER!^).
     echo  Download from https://nodejs.org
     pause & exit /b 1
 )
