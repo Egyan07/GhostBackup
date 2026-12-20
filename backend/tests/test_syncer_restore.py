@@ -298,3 +298,41 @@ def test_restore_replaces_an_existing_file_when_asked(tmp_path):
     assert result["restored"] == 1
     assert result["skipped"] == 0
     assert current.read_bytes() == b"backup copy"
+
+
+def test_restore_keeps_folder_tree_when_source_folder_is_gone(tmp_path):
+    """A removed source folder must not flatten same-named files into one path."""
+    backup_a = _write(tmp_path / "ssd", "a.bin", b"A")
+    backup_b = _write(tmp_path / "ssd", "b.bin", b"B")
+    dest = tmp_path / "restored"
+
+    syncer = _restore_syncer()  # no sources configured
+    result = syncer.restore_files(
+        [
+            {"backup_path": str(backup_a), "name": "file.txt",
+             "original_path": "/data/Clients/2024/file.txt", "source_label": "X"},
+            {"backup_path": str(backup_b), "name": "file.txt",
+             "original_path": "/data/Clients/2025/file.txt", "source_label": "X"},
+        ],
+        str(dest),
+    )
+
+    assert result["restored"] == 2
+    assert (dest / "data" / "Clients" / "2024" / "file.txt").read_bytes() == b"A"
+    assert (dest / "data" / "Clients" / "2025" / "file.txt").read_bytes() == b"B"
+
+
+def test_restore_rejects_a_target_outside_the_destination(tmp_path):
+    """A sibling folder whose name starts with the restore folder is still outside it."""
+    backup = _write(tmp_path / "ssd", "evil.txt", b"x")
+    dest = tmp_path / "restored"
+
+    syncer = _restore_syncer()
+    result = syncer.restore_files(
+        [{"backup_path": str(backup), "name": "../restored2/evil.txt"}],
+        str(dest),
+    )
+
+    assert result["failed"] == 1
+    assert "traversal" in result["errors"][0]["error"].lower()
+    assert not (tmp_path / "restored2" / "evil.txt").exists()

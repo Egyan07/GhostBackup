@@ -301,13 +301,15 @@ class BackupScheduler:
         try:
             last = self._manifest_ref.get_last_drill_completion()
             if not last:
-                # No drill ever recorded — treat as overdue from day one
-                days_since = self._DRILL_CRITICAL_DAYS
-            else:
-                last_dt = datetime.fromisoformat(last)
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                days_since = (datetime.now(timezone.utc) - last_dt).days
+                # No drill yet: count from the first backup run, not from install day.
+                first = self._manifest_ref.get_first_run()
+                if not first:
+                    return
+                last = first["started_at"]
+            last_dt = datetime.fromisoformat(last)
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            days_since = (datetime.now(timezone.utc) - last_dt).days
 
             if days_since < self._DRILL_DUE_DAYS:
                 # Drill is current — reset alert level

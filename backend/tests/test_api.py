@@ -760,3 +760,27 @@ class TestRestoreConcurrency:
             assert resp.status_code == 409
         finally:
             api_module._restore_active = False
+
+
+def test_dry_run_checks_the_folder_path_restore_will_use(client, tmp_path):
+    """The preview must look where restore actually writes, not at the flat file name."""
+    import api as api_module
+    dest = tmp_path / "restore"
+    (dest / "2024").mkdir(parents=True)
+    (dest / "2024" / "invoice.xlsx").write_bytes(b"x")
+    api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
+    api_module._manifest.get_files.return_value = [{
+        "name": "invoice.xlsx", "size": 10,
+        "backup_path": "/ssd/invoice.xlsx",
+        "original_path": "/data/Clients/2024/invoice.xlsx",
+        "source_label": "Clients",
+    }]
+    api_module._syncer._config.get_enabled_sources.return_value = [
+        {"label": "Clients", "path": "/data/Clients"}
+    ]
+    r = client.post("/restore", json={
+        "run_id": 1, "library": "Clients",
+        "destination": str(dest), "dry_run": True,
+    })
+    assert r.status_code == 200
+    assert r.json()["existing_files"] == 1

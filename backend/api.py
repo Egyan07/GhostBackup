@@ -38,7 +38,7 @@ from config import ConfigManager
 from manifest import ManifestDB
 from reporter import Reporter, AlertLevel
 from scheduler import BackupScheduler
-from syncer import LocalSyncer, get_ssd_status
+from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
 from errors import raise_gb
 
@@ -1064,10 +1064,11 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
 
     dest_root = Path(dest_resolved)
     if req.dry_run:
+        sources = syncer._config.get_enabled_sources()
         preview = [
             {"name": f["name"], "size": f.get("size", 0),
              "path": f["backup_path"],
-             "exists": (dest_root / f["name"]).exists()}
+             "exists": (dest_root / restore_rel_path(f, sources)).resolve().exists()}
             for f in files
         ]
         return {

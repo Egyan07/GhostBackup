@@ -48,6 +48,15 @@ jobs:
           path: release/*.exe
           retention-days: 30
 
+      - name: Read installer checksum
+        id: checksum
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          EXE=$(ls release/*.exe | head -1)
+          echo "installer=$(basename "$EXE")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$EXE" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -58,3 +67,20 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add checksum to release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          INSTALLER: ${{ steps.checksum.outputs.installer }}
+          SHA256: ${{ steps.checksum.outputs.sha256 }}
+        run: |
+          BODY=$(gh release view "$TAG" --json body -q .body)
+          {
+            printf '%s\n\n---\n\n' "$BODY"
+            printf '**SHA256** (`%s`)\n\n' "$INSTALLER"
+            printf '```\n%s\n```\n' "$SHA256"
+          } > notes.md
+          gh release edit "$TAG" --notes-file notes.md

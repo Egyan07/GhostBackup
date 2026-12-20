@@ -169,3 +169,28 @@ class TestBackupSchedulerRetry:
         s._retry_count = 5
         asyncio.run(s._run_with_retry())
         assert s._retry_count == 0
+
+
+class TestRestoreDrillCheck:
+    def _scheduler(self, last_drill, first_run):
+        manifest = MagicMock()
+        manifest.get_last_drill_completion.return_value = last_drill
+        manifest.get_first_run.return_value = first_run
+        reporter = MagicMock()
+        reporter.alert_and_notify = AsyncMock()
+        s = BackupScheduler(_make_config(), AsyncMock(), reporter=reporter)
+        s.set_manifest(manifest)
+        return s, reporter
+
+    def test_fresh_install_gets_no_overdue_alert(self):
+        """No drill and no run yet: nothing to remind about on day one."""
+        s, reporter = self._scheduler(None, None)
+        asyncio.run(s._restore_drill_check())
+        reporter.alert_and_notify.assert_not_called()
+
+    def test_years_old_first_run_raises_critical(self):
+        from datetime import datetime, timedelta, timezone
+        started = (datetime.now(timezone.utc) - timedelta(days=50)).isoformat()
+        s, reporter = self._scheduler(None, {"started_at": started})
+        asyncio.run(s._restore_drill_check())
+        reporter.alert_and_notify.assert_awaited()

@@ -297,6 +297,28 @@ def _should_exclude(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
+def restore_rel_path(f: dict, sources: list[dict]) -> Path:
+    """Path of a backed-up file under the restore destination."""
+    original = f.get("original_path", "")
+    if original:
+        label = f.get("source_label", "")
+        root  = next(
+            (s.get("path", "") for s in sources
+             if s.get("label") == label or s.get("name") == label),
+            None,
+        )
+        if root:
+            try:
+                return Path(original).relative_to(root)
+            except ValueError:
+                pass
+        # Source folder is gone: keep the folder tree and drop the drive root.
+        parts = Path(original).parts
+        if len(parts) > 1:
+            return Path(*parts[1:])
+    return Path(f.get("name") or Path(f.get("backup_path", "")).name)
+
+
 # ── Core syncer ───────────────────────────────────────────────────────────────
 
 class LocalSyncer:
@@ -549,28 +571,11 @@ class LocalSyncer:
         chunk    = self._config.chunk_size_bytes
 
         for f in files:
-            src           = Path(f.get("backup_path", ""))
-            original_path = f.get("original_path", "")
-            label         = f.get("source_label", "")
-
-            rel_path = None
-            if original_path:
-                source_root = next(
-                    (s.get("path", "") for s in self._config.get_enabled_sources()
-                     if s.get("label") == label or s.get("name") == label),
-                    None,
-                )
-                if source_root:
-                    try:
-                        rel_path = Path(original_path).relative_to(source_root)
-                    except ValueError:
-                        pass
-
-            if not rel_path:
-                rel_path = Path(f.get("name", src.name))
+            src      = Path(f.get("backup_path", ""))
+            rel_path = restore_rel_path(f, self._config.get_enabled_sources())
 
             dest = (dest_root / rel_path).resolve()
-            if not str(dest).startswith(str(dest_root)):
+            if not dest.is_relative_to(dest_root):
                 errors.append({"file": str(rel_path), "error": "Path traversal detected"})
                 failed += 1
                 continue

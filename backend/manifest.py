@@ -542,6 +542,13 @@ class ManifestDB:
             ).fetchone()
         return dict(row) if row else None
 
+    def get_first_run(self) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM runs ORDER BY started_at ASC, id ASC LIMIT 1"
+            ).fetchone()
+        return dict(row) if row else None
+
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     @staticmethod

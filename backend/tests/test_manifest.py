@@ -388,3 +388,13 @@ class TestRestoreDrills:
     def test_schema_v4_migration(self, db):
         row = db._conn.execute("SELECT version FROM schema_version").fetchone()
         assert row[0] >= 4
+
+
+def test_get_first_run_is_none_when_empty(db):
+    assert db.get_first_run() is None
+
+
+def test_get_first_run_returns_the_oldest_run(db):
+    first = db.create_run()
+    db.create_run()
+    assert db.get_first_run()["id"] == first

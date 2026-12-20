@@ -224,3 +224,27 @@ class TestFileWatcherLifecycle:
         loop.close()
         w = FileWatcher(cfg, MagicMock(), loop)
         w._dispatch("Docs")  # closed loop — should log and return
+
+
+class TestWatcherCooldown:
+    def test_change_during_cooldown_triggers_after_it(self):
+        """A change saved during the cooldown must trigger a backup later, not be dropped."""
+        triggered = []
+
+        handler = _SourceHandler(
+            label="Test",
+            source_path="/tmp/test",
+            exclude_patterns=[],
+            on_trigger=lambda label: triggered.append(label),
+            debounce_seconds=0.05,
+            cooldown_seconds=0.2,
+        )
+
+        handler._fire()
+        assert len(triggered) == 1
+
+        handler.on_any_event(_make_event("/tmp/test/new.xlsx"))
+        time.sleep(0.5)
+
+        assert len(triggered) == 2
+        handler.cancel()

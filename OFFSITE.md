@@ -1,308 +1,157 @@
-\# 🌍 Offsite Backup Guide
+# Offsite Backup Guide
 
+No configuration needed. Everything here works with your existing GhostBackup setup.
 
+---
 
-No configuration needed. Everything described here works with your existing GhostBackup setup — zero changes required.
+## Why offsite matters
 
+Your GhostBackup SSDs protect you from file corruption, accidental deletion, and hardware failure. They do not protect you from:
 
+- Fire or flood — both drives are in the same building
+- Theft — someone takes the machine and the SSDs
+- Power surge — fries everything connected to the same circuit
 
-\---
+The industry standard is the 3-2-1 rule:
 
-
-
-\## Why Offsite Matters
-
-
-
-Your GhostBackup SSDs protect you from file corruption, accidental deletion, and hardware failure. But they don't protect you from:
-
-
-
-\- Fire or flood — both drives are in the same building  
-
-\- Theft — someone takes the machine and the SSDs  
-
-\- Power surge — fries everything connected to the same circuit  
-
-
-
-The industry standard is the \*\*3-2-1 rule\*\*:
-
-\- 3 copies of your data  
-
-\- 2 different types of storage  
-
-\- 1 copy offsite  
-
-
+- 3 copies of your data
+- 2 different types of storage
+- 1 copy offsite
 
 GhostBackup gives you the first two. This guide helps you complete the third.
 
+---
 
+## Why this is already safe
 
-\---
-
-
-
-\## Why This Is Already Safe
-
-
-
-GhostBackup encrypts every file before writing it to your SSD. The files on your backup drive are not your original documents — they are `.ghostenc` files, encrypted with AES-256-GCM.
-
-
+GhostBackup encrypts every file before writing it to your SSD. The files on your backup drive are not your original documents. They are `.ghostenc` files, encrypted with AES-256-GCM.
 
 This means:
 
+- No cloud provider can read them
+- No sync service can index or scan their contents
+- No one who finds a USB drive with your backups can open them
+- Without your encryption key, they are random bytes
 
+You are not uploading sensitive data to the cloud. You are uploading encrypted data that is meaningless to anyone without your key.
 
-\- No cloud provider can read them  
+---
 
-\- No sync service can index or scan their contents  
+## Option A: Cloud sync (OneDrive, Dropbox, Google Drive)
 
-\- No one who finds a USB drive with your backups can open them  
+This is the simplest approach. Point your existing cloud sync client at your GhostBackup folder.
 
-\- Without your encryption key, they are random bytes  
+### Steps
 
+1. Open your cloud sync app (OneDrive, Dropbox, or Google Drive for Desktop).
+2. Make sure your GhostBackup folder (for example `D:\GhostBackup`) is inside your cloud sync folder, or add it to your sync app.
+3. Let the first sync finish. This can take hours depending on the size of your backups.
+4. After each backup run, new and changed `.ghostenc` files sync automatically.
 
-
-You are not uploading sensitive data to the cloud. You are uploading encrypted blobs that are meaningless to anyone without your key. This is a standard approach used in many secure backup systems.
-
-
-
-\---
-
-
-
-\## Option A: Cloud Sync — OneDrive / Dropbox / Google Drive (Recommended for most users)
-
-
-
-The simplest approach. Point your existing cloud sync client at your GhostBackup folder and let it handle the rest.
-
-
-
-\### Steps
-
-
-
-1\. Open your cloud sync app (OneDrive, Dropbox, or Google Drive for Desktop)  
-
-2\. Make sure your GhostBackup folder (e.g., `D:\\GhostBackup`) is inside your cloud sync folder, or configure your sync app to include it  
-
-3\. Let the initial sync complete — this may take hours depending on backup size  
-
-4\. After each backup run, new and changed `.ghostenc` files sync automatically  
-
-
-
-\### Things to Know
-
-
+### Things to know
 
 | Consideration | Detail |
+|---|---|
+| Storage quota | Your cloud storage must be at least as large as your backup SSD usage. Check the Dashboard for the current size. |
+| First sync | With 20 GB or more of existing backups, the first sync takes a while. Run it overnight. |
+| Two-way sync | When GhostBackup prunes old backups, a two-way sync also deletes them from the cloud. If your provider has one-way upload, use that. |
+| Bandwidth | Sync runs in the background. On slow connections it can take hours after each backup run. This does not affect GhostBackup. |
 
-|--------------|--------|
+---
 
-| Storage quota | Your cloud storage needs to be at least as large as your backup SSD usage. Check the GhostBackup Dashboard for current size. |
+## Option B: USB drive rotation
 
-| Initial sync | If you have 20GB+ of existing backups, the first sync will take a while. Run it overnight. |
+Use this if you want a physical offsite copy without any cloud service.
 
-| Two-way sync | If GhostBackup prunes old backups, a two-way sync will also delete them from the cloud. If your provider supports one-way upload, prefer that. |
+### Steps
 
-| Bandwidth | Syncing runs in the background. On slow connections, it may take several hours after each backup run. This does not affect GhostBackup itself. |
+Robocopy is a built-in Windows tool that copies and keeps folders in sync. It needs no install.
 
+1. Get one or two USB external drives. An SSD is best.
+2. Plug in the drive.
+3. Open Command Prompt and run:
 
+   ```
+   robocopy "D:\GhostBackup" "F:\GhostBackup-Offsite" /MIR /R:3 /W:5
+   ```
 
-\---
+4. Change the paths to match your setup.
+5. Wait for the copy to finish.
+6. Eject the drive and store it offsite — at home, in a safe, or at another office.
 
+### Schedule
 
-
-\## Option B: USB / External Drive Rotation
-
-
-
-For offices that prefer physical offsite copies without any cloud involvement.
-
-
-
-\### Steps
-
-
-
-Robocopy is a built-in Windows tool that copies and keeps folders in sync. No installation required.
-
-
-
-1\. Get one or two USB external drives (SSD recommended)  
-
-2\. Plug in the drive  
-
-3\. Open Command Prompt and run:  
-
-robocopy "D:\\GhostBackup" "F:\\GhostBackup-Offsite" /MIR /R:3 /W:5  
-
-4\. Replace paths as needed  
-
-5\. Wait for the copy to complete  
-
-6\. Eject the drive and store it offsite — at home, in a safe, or another office  
-
-
-
-\### Recommended Schedule
-
-
-
-| Frequency | Good For |
-
-|----------|----------|
-
+| Frequency | Good for |
+|---|---|
 | Weekly | Most small businesses |
-
 | Daily | High data change |
-
 | Monthly | Low-volume data |
 
+If you have two drives, rotate them so one drive is always offsite.
 
+---
 
-If you have two drives, rotate them so one is always offsite.
+## Option C: Copy to a second machine on the network
 
+Use this if your office has a second PC, server, or NAS.
 
+### Steps
 
-\---
+1. Make sure the destination has a shared folder.
+2. Open Command Prompt and run:
 
+   ```
+   robocopy "D:\GhostBackup" "\\OFFICE-PC2\Backups\GhostBackup" /MIR /R:3 /W:5
+   ```
 
+3. Change the network path to match your setup.
+4. Optionally, automate it with Task Scheduler — for example, 1 hour after the backup.
 
-\## Option C: Copy to a Second Machine on the Network
+GhostBackup does not support network drives as a backup target. This works because you copy files that are already encrypted.
 
+---
 
-
-For offices with a second PC, server, or NAS.
-
-
-
-\### Steps
-
-
-
-Robocopy is a built-in Windows tool that copies and keeps folders in sync.
-
-
-
-1\. Ensure the destination has a shared folder  
-
-2\. Open Command Prompt and run:  
-
-robocopy "D:\\GhostBackup" "\\\\OFFICE-PC2\\Backups\\GhostBackup" /MIR /R:3 /W:5  
-
-3\. Replace the network path as needed  
-
-4\. Optionally automate with Task Scheduler (e.g., 1 hour after backup)
-
-
-
-\*\*Note:\*\* GhostBackup does not support network drives directly. This works because you're copying already-encrypted files.
-
-
-
-\---
-
-
-
-\## What NOT to Do
-
-
+## What not to do
 
 | Rule | Why |
+|---|---|
+| Do not copy `.env.local` | It may contain your encryption key. |
+| Do not store the key with the backups | Anyone who has both can decrypt everything. |
+| Do not rely on offsite alone | The local SSD is your main restore source. |
+| Do not upload raw files | Sync only `.ghostenc` files. |
 
-|------|-----|
+---
 
-| Do NOT copy `.env.local` | It may contain your encryption key |
-
-| Do NOT store key with backups | Anyone with both can decrypt everything |
-
-| Do NOT rely only on offsite | Local SSD is your primary restore source |
-
-| Do NOT upload raw files | Only sync `.ghostenc` files |
-
-
-
-\---
-
-
-
-\## Recommended Setup
-
-
+## Recommended setup
 
 Follow the 3-2-1 rule:
 
-
-
-| Copy | Location | Purpose | Managed By |
-
-|------|----------|---------|------------|
-
+| Copy | Location | Purpose | Managed by |
+|---|---|---|---|
 | Original | Source machine | Working files | You |
-
 | Local backup | Primary SSD | Fast restore | GhostBackup |
+| Offsite copy | Cloud, USB, or network | Disaster recovery | You |
 
-| Offsite copy | Cloud / USB / network | Disaster recovery | You |
+If you use a second SSD, you have four copies. That is even better.
 
+---
 
+## FAQ
 
-If using a secondary SSD, you have 4 copies — even better.
+**Can the cloud provider read my files?**
+No. They are encrypted with AES-256-GCM. Without your key, they are random data.
 
+**What if I lose my encryption key?**
+All backups become permanently unrecoverable. Keep the key somewhere safe.
 
+**Do I need to change any GhostBackup settings?**
+No. This works with your existing setup.
 
-\---
+**How much cloud storage do I need?**
+About the same as your backup SSD usage.
 
+**Will this slow down backups?**
+No. Sync happens after GhostBackup finishes.
 
-
-\## FAQ
-
-
-
-\*\*Q: Can the cloud provider read my files?\*\*  
-
-A: No. They are AES-256-GCM encrypted. Without your key, they are random data.
-
-
-
-\*\*Q: What if I lose my encryption key?\*\*  
-
-A: All backups become permanently unrecoverable. Back it up securely.
-
-
-
-\*\*Q: Do I need to change any GhostBackup settings?\*\*  
-
-A: No. This works with your existing setup.
-
-
-
-\*\*Q: How much cloud storage do I need?\*\*  
-
-A: Roughly equal to your backup SSD usage.
-
-
-
-\*\*Q: Will this slow down backups?\*\*  
-
-A: No. Sync happens after GhostBackup finishes.
-
-
-
-\*\*Q: What happens when backups are pruned?\*\*  
-
-A: Two-way sync will delete them in the cloud as well. Use one-way sync or USB if you want longer retention.
-
-
-
-\---
-
-
-
-👻 GhostBackup — your files never leave your control, even when they leave your building.
-
+**What happens when backups are pruned?**
+Two-way sync deletes them from the cloud too. Use one-way sync, or a USB drive, if you want longer retention.

@@ -72,23 +72,27 @@ class _SourceHandler(FileSystemEventHandler):
 
     def _fire(self) -> None:
         with self._lock:
+            now = time.monotonic()
+            if (
+                self._last_triggered_mono is not None
+                and (now - self._last_triggered_mono) < self._cooldown_seconds
+            ):
+                remaining = self._cooldown_seconds - (now - self._last_triggered_mono)
+                logger.debug(
+                    f"[{self.label}] Watcher trigger suppressed — cooldown ({int(remaining)}s remaining)"
+                )
+                # Keep the pending changes and try again when the cooldown ends.
+                self._debounce_timer = threading.Timer(remaining, self._fire)
+                self._debounce_timer.daemon = True
+                self._debounce_timer.start()
+                return
+
             count = len(self._pending)
             self._pending.clear()
             self._pending_count = 0
+            self._last_triggered_mono = now
+            self._last_triggered_at    = datetime.now(timezone.utc)
 
-        now = time.monotonic()
-        if (
-            self._last_triggered_mono is not None
-            and (now - self._last_triggered_mono) < self._cooldown_seconds
-        ):
-            remaining = int(self._cooldown_seconds - (now - self._last_triggered_mono))
-            logger.debug(
-                f"[{self.label}] Watcher trigger suppressed — cooldown ({remaining}s remaining)"
-            )
-            return
-
-        self._last_triggered_mono = now
-        self._last_triggered_at   = datetime.now(timezone.utc)
         logger.info(f"[{self.label}] Watcher detected {count} change(s) — triggering backup")
         self._on_trigger(self.label)
 
