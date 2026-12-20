@@ -47,10 +47,12 @@ class VssError(RuntimeError):
 # ── Windows API bindings ──────────────────────────────────────────────────────
 
 _kernel32: Any = None
+_get_last_error: Any = lambda: 0
 if os.name == "nt":
     from ctypes import wintypes
 
-    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    _get_last_error = ctypes.get_last_error  # type: ignore[attr-defined]
     _kernel32.CreateFileW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
         wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
@@ -136,7 +138,7 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
     name = pipe_name()
     wait_ms = int(max(0.1, min(timeout, 5.0)) * 1000)
     if not _kernel32.WaitNamedPipeW(name, wait_ms):
-        err = ctypes.get_last_error()
+        err = _get_last_error()
         if err == _ERROR_FILE_NOT_FOUND:
             raise VssUnavailable("VSS snapshot service is not installed or not running")
         if err == _ERROR_PIPE_BUSY:
@@ -147,7 +149,7 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
         name, _GENERIC_READ | _GENERIC_WRITE, 0, None, _OPEN_EXISTING, 0, None
     )
     if handle == _INVALID_HANDLE:
-        err = ctypes.get_last_error()
+        err = _get_last_error()
         raise VssUnavailable(f"Could not open VSS snapshot service (error {err})")
 
     try:
@@ -160,7 +162,7 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
         )
         if not ok:
             raise VssUnavailable(
-                f"Could not send request to VSS service (error {ctypes.get_last_error()})"
+                f"Could not send request to VSS service (error {_get_last_error()})"
             )
 
         deadline = time.monotonic() + timeout
@@ -173,7 +175,7 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
                 handle, None, 0, None, ctypes.byref(available), None
             ):
                 raise VssUnavailable(
-                    f"Could not read from VSS service (error {ctypes.get_last_error()})"
+                    f"Could not read from VSS service (error {_get_last_error()})"
                 )
             if available.value == 0:
                 time.sleep(0.02)
@@ -185,7 +187,7 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
                 handle, chunk, size, ctypes.byref(read), None
             ):
                 raise VssUnavailable(
-                    f"Could not read from VSS service (error {ctypes.get_last_error()})"
+                    f"Could not read from VSS service (error {_get_last_error()})"
                 )
             if read.value == 0:
                 break
