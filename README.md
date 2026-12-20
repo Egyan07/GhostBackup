@@ -24,7 +24,7 @@ The alert email looks like this. Nothing is sent unless SMTP is on.
 
 **Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It installs the app and adds the desktop and Start menu shortcuts.
 
-**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust (for the VSS snapshot service), and an SSD with room for the backups. Without Rust the app still runs, but open-file snapshots are off.
+**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust (for the VSS snapshot service and the storage engine), and an SSD with room for the backups. Without Rust the app still runs, but open-file snapshots are off and backups fall back to whole-file copies.
 
 ```bat
 git clone https://github.com/Egyan07/GhostBackup.git
@@ -39,9 +39,9 @@ start.bat
 
 1. On Windows, the app asks the GhostBackupVSS service for a read-only volume snapshot. Files are read from the snapshot, so open files such as QuickBooks `.QBW` are copied in a consistent state. If the service is off or missing, the backup reads the live folders and retries locked files once after the run.
 2. The backup reads the source folders and finds new and changed files.
-3. Each file is encrypted with AES-256-GCM as a stream, so memory use stays flat on large files. Every file gets its own nonce, and the header carries a version and the key fingerprint.
-4. The encrypted file goes to the primary SSD, then to the second SSD if you configured one. The original stays where it is.
-5. The copy is hashed with xxhash and compared with the hash taken at the source. A mismatch fails that file and raises an alert.
+3. With deduplication on (the default), the Rust storage engine splits each file into content-defined chunks with a 512 KiB average size and compresses each chunk with zstd. Each unique chunk is stored once, compressed, then encrypted with AES-256-GCM. The file gets a small recipe that lists its chunks in order. Old whole-file backups stay restorable next to chunked backups. If you turn deduplication off, each file is copied and encrypted whole, as before.
+4. Chunks and recipe files go to the primary SSD, then to the second SSD if you configured one. The original stays where it is.
+5. Every new chunk and every whole-file copy is hashed and checked against the source hash. A mismatch fails that file and raises an alert. Pruning removes recipes and then deletes chunks that no remaining backup uses.
 6. Every file result, run and config change goes into SQLite. The Logs page exports the run history as CSV.
 
 A run starts from the schedule in `config.yaml`, or from the file watcher when something changes. The watcher waits 15 seconds after the last change before it starts, then holds off for 120 seconds.
@@ -60,7 +60,7 @@ The app provides the tools for a retention policy. It is not a compliance certif
 
 ## Configuration
 
-`backend/config/config.yaml` holds the SSD paths, source folders, encryption switch, schedule time and timezone, retention numbers, circuit breaker threshold and watcher timings. `backend/config/config.yaml.example` documents every key with the default value.
+`backend/config/config.yaml` holds the SSD paths, source folders, encryption switch, deduplication switch (`dedup_enabled`), zstd compression level (`compression_level`, 0 to 22), schedule time and timezone, retention numbers, circuit breaker threshold and watcher timings. `backend/config/config.yaml.example` documents every key with the default value.
 
 | Variable | When it is needed | What it holds |
 |---|---|---|
@@ -83,7 +83,7 @@ Not covered: there has been no outside security audit, the API has no TLS becaus
 - Windows only. There is no macOS or Linux build.
 - Local drives only. No NAS, network share or cloud target.
 - Open-file snapshots need the GhostBackupVSS service that the installer adds. Without it, a file with an exclusive lock is retried once after the run; if it is still locked, it is not backed up that day.
-- No deduplication or compression. Each changed file is copied whole.
+- Deduplication and compression need the Rust storage engine that `install.bat` and the installer build. Without it, backups fall back to whole-file copies.
 - One machine, one user. There is no server mode and no multi-user access.
 - Tested up to about 50 GB. Larger libraries have not been tested.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.

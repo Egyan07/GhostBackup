@@ -27,6 +27,8 @@ performance:
 backup:
   verify_checksums: true
   vss_enabled: true          # Snapshot open files through the VSS service
+  dedup_enabled: true        # Store unique content-defined chunks once, with zstd compression
+  compression_level: 3       # zstd level 1-22; 0 stores chunks without compression
   version_count: 5
   exclude_patterns:
     - "~$*"

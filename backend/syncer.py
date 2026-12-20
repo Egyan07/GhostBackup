@@ -19,6 +19,16 @@ from typing import Callable, Optional
 import psutil
 import xxhash
 
+from chunk_store import (
+    AVG_CHUNK_BYTES,
+    RECIPE_FORMAT,
+    ChunkStore,
+    iter_file_chunks,
+    load_recipe,
+    remove_empty_dirs,
+    storage_available,
+    write_recipe,
+)
 from config import ConfigManager
 from manifest import ManifestDB
 from vss import map_to_shadow
@@ -212,6 +222,22 @@ class _CryptoHelper:
             raise RuntimeError("Fernet decryption not initialised")
         return self._fernet.decrypt(data)
 
+    def encrypt_blob(self, data: bytes) -> bytes:
+        """Encrypt a small in-memory chunk: nonce + AES-256-GCM ciphertext."""
+        if self._aesgcm is None:
+            raise RuntimeError("AESGCM encryption not initialised")
+        nonce = os.urandom(_NONCE_SIZE)
+        return nonce + self._aesgcm.encrypt(nonce, data, None)
+
+    def decrypt_blob(self, data: bytes) -> bytes:
+        """Decrypt nonce + AES-256-GCM ciphertext from an in-memory chunk."""
+        if self._aesgcm is None:
+            raise RuntimeError("AESGCM decryption not initialised")
+        if len(data) <= _NONCE_SIZE:
+            raise RuntimeError("Truncated encrypted chunk")
+        nonce, ciphertext = data[:_NONCE_SIZE], data[_NONCE_SIZE:]
+        return self._aesgcm.decrypt(nonce, ciphertext, None)
+
 
 # ── SSD health ────────────────────────────────────────────────────────────────
 
@@ -338,6 +364,8 @@ class LocalSyncer:
             require_encryption=config.encryption_config_enabled,
         )
         self._shadow_map: dict[str, str] = {}
+        self._chunk_store = ChunkStore(config, self._crypto, manifest)
+        self._chunk_warning_logged = False
         self._cleanup_orphan_tmp_files()
 
     # ── VSS snapshot mapping ─────────────────────────────────────────────────
@@ -494,6 +522,121 @@ class LocalSyncer:
 
     # ── Copy one file ─────────────────────────────────────────────────────────
 
+    def _use_chunked(self) -> bool:
+        """True when dedup + compression is enabled and the Rust engine is built."""
+        if getattr(self._config, "dedup_enabled", False) is not True:
+            return False
+        if not storage_available():
+            if not self._chunk_warning_logged:
+                logger.warning(
+                    "Deduplication is enabled but the storage engine is not built; "
+                    "using legacy whole-file copies"
+                )
+                self._chunk_warning_logged = True
+            return False
+        return True
+
+    def _chunk_roots(self, recipe_path: Optional[Path] = None) -> list[Path]:
+        candidates: list[Path] = []
+        for attr in ("ssd_path", "secondary_ssd_path"):
+            value = getattr(self._config, attr, "")
+            if isinstance(value, str) and value:
+                candidates.append(Path(value))
+        if recipe_path is not None and len(candidates) > 1:
+            try:
+                resolved = recipe_path.resolve()
+                for index, root in enumerate(candidates):
+                    if resolved.is_relative_to(root.resolve()):
+                        return [candidates[index]] + [
+                            c for i, c in enumerate(candidates) if i != index
+                        ]
+            except (OSError, ValueError):
+                pass
+        return candidates
+
+    def _root_for_recipe(self, recipe_path: Path) -> Path:
+        roots = self._chunk_roots(recipe_path)
+        if not roots:
+            raise RuntimeError("SSD path is not configured")
+        return roots[0]
+
+    def _copy_file_chunked(
+        self,
+        file_meta: dict,
+        run_id: int,
+        on_progress: Optional[Callable[[int], None]],
+    ) -> str:
+        if not storage_available():
+            raise RuntimeError("Storage engine is not available")
+        ssd_root = Path(self._config.ssd_path)
+        label = file_meta["source_label"]
+        rel_path = file_meta["rel_path"]
+        src = Path(file_meta["original_path"])
+        read_src = self._read_path(src)
+        dest = ssd_root / _sanitise_label(label) / f"run_{run_id}" / rel_path
+        secondary_dest = None
+        sec_value = getattr(self._config, "secondary_ssd_path", "")
+        if isinstance(sec_value, str) and sec_value:
+            secondary_dest = (
+                Path(sec_value) / _sanitise_label(label) / f"run_{run_id}" / rel_path
+            )
+
+        expected_hash = str(file_meta.get("xxhash") or "")
+        expected_size = int(file_meta.get("size") or 0)
+        key_fp = self._chunk_store.key_fingerprint
+        hasher = xxhash.xxh64()
+        total = 0
+        chunk_records: list[dict] = []
+        verify = bool(self._config.verify_checksums)
+        try:
+            for hash_hex, data in iter_file_chunks(_extended_path(read_src), AVG_CHUNK_BYTES):
+                hasher.update(data)
+                total += len(data)
+                if on_progress:
+                    on_progress(len(data))
+                existing = self._chunk_store.get_existing(hash_hex, key_fp)
+                if existing is None:
+                    self._chunk_store.store_chunk(hash_hex, data, verify=verify)
+                elif existing.get("original_size") != len(data):
+                    raise RuntimeError(f"Chunk size mismatch for existing chunk {hash_hex[:8]}…")
+                chunk_records.append({"hash": hash_hex, "key_fingerprint": key_fp, "size": len(data)})
+        except PermissionError as e:
+            raise RuntimeError(f"File locked or permission denied: {src.name} — {e}") from e
+        except OSError as e:
+            raise RuntimeError(f"OS error copying {src.name}: {e}") from e
+
+        actual_hash = hasher.hexdigest()
+        if total != expected_size:
+            raise RuntimeError(
+                f"Source file changed during backup: {src.name} "
+                f"(expected {expected_size} bytes, read {total})"
+            )
+        if expected_hash and actual_hash != expected_hash:
+            raise RuntimeError(
+                f"Source file changed during backup: {src.name} "
+                f"(expected={expected_hash[:8]}… got={actual_hash[:8]}…)"
+            )
+        recipe = {
+            "format": RECIPE_FORMAT,
+            "file_hash": expected_hash or actual_hash,
+            "size": total,
+            "chunks": chunk_records,
+        }
+        write_recipe(dest, recipe, secondary_dest)
+        file_meta["storage_format"] = "chunked"
+        file_meta["chunks"] = chunk_records
+        if secondary_dest is not None and secondary_dest.exists():
+            file_meta["secondary_path"] = str(secondary_dest)
+        else:
+            file_meta.pop("secondary_path", None)
+        self._manifest.save_file_hash(
+            file_meta["original_path"],
+            file_meta["xxhash"],
+            file_meta["mtime"],
+            file_meta["size"],
+        )
+        return str(dest)
+
     def copy_file(
         self,
         file_meta: dict,
@@ -508,6 +651,12 @@ class LocalSyncer:
         partial writes being mistaken for valid backups.
         Returns the final backup path as a string.
         """
+        if (
+            self._use_chunked()
+            and dest_root_override is None
+            and not _skip_secondary
+        ):
+            return self._copy_file_chunked(file_meta, run_id, on_progress)
         ssd_root = dest_root_override or Path(self._config.ssd_path)
         label    = file_meta["source_label"]
         rel_path = file_meta["rel_path"]
@@ -656,7 +805,12 @@ class LocalSyncer:
                 # count as a successful restore.
                 tmp_dest = dest.with_name(dest.name + ".ghostrestore")
                 try:
-                    if self._crypto.enabled:
+                    recipe_hash = ""
+                    if f.get("storage_format") == "chunked":
+                        recipe_hash = self._restore_chunked_file(
+                            src, tmp_dest, rel_path, on_progress
+                        )
+                    elif self._crypto.enabled:
                         self._crypto.decrypt_to(src, tmp_dest)
                     else:
                         with open(_extended_path(src), "rb") as fsrc, \
@@ -669,7 +823,7 @@ class LocalSyncer:
                                 if on_progress:
                                     on_progress(str(rel_path), len(buf))
 
-                    expected = (f.get("xxhash") or "").strip()
+                    expected = (f.get("xxhash") or "").strip() or recipe_hash
                     if expected:
                         actual = _hash_file(tmp_dest, chunk)
                         if actual != expected:
@@ -693,7 +847,64 @@ class LocalSyncer:
             "errors":   errors,
         }
 
+    def _restore_chunked_file(
+        self,
+        recipe_path: Path,
+        tmp_dest: Path,
+        rel_path: Path,
+        on_progress: Optional[Callable[[str, int], None]],
+    ) -> str:
+        recipe = load_recipe(recipe_path)
+        roots = self._chunk_roots(recipe_path)
+        total = 0
+        with open(_extended_path(tmp_dest), "wb") as fdst:
+            for entry in recipe["chunks"]:
+                data = self._chunk_store.read_chunk(
+                    entry["hash"], entry["key_fingerprint"], roots
+                )
+                if len(data) != entry["size"]:
+                    raise RuntimeError("Chunk size does not match backup recipe")
+                fdst.write(data)
+                total += len(data)
+                if on_progress:
+                    on_progress(str(rel_path), len(data))
+        if total != recipe["size"]:
+            raise RuntimeError("Restored size does not match backup recipe")
+        return str(recipe.get("file_hash", ""))
+
     # ── Verification ──────────────────────────────────────────────────────────
+
+    def _verify_chunked_copy(
+        self, recipe_path: Path, expected_hash: str
+    ) -> tuple[str, Optional[str]]:
+        if not recipe_path.exists():
+            return "missing", "Backup file missing from SSD"
+        try:
+            recipe = load_recipe(recipe_path)
+            root = self._root_for_recipe(recipe_path)
+            hasher = xxhash.xxh64()
+            total = 0
+            for entry in recipe["chunks"]:
+                try:
+                    data = self._chunk_store.verify_chunk_file(
+                        root, entry["hash"], entry["key_fingerprint"]
+                    )
+                except FileNotFoundError as exc:
+                    return "missing", str(exc)
+                if len(data) != entry["size"]:
+                    return "failed", "Chunk size does not match backup recipe"
+                hasher.update(data)
+                total += len(data)
+            if total != recipe["size"]:
+                return "failed", "Chunk list does not match file size"
+            if expected_hash and hasher.hexdigest() != expected_hash:
+                return "failed", (
+                    f"Hash mismatch — backup may be corrupted "
+                    f"(expected={expected_hash[:8]}… got={hasher.hexdigest()[:8]}…)"
+                )
+            return "ok", None
+        except (OSError, RuntimeError, ValueError) as exc:
+            return "failed", f"Verification error: {exc}"
 
     def verify_backups(self, source_label: Optional[str] = None) -> dict:
         """
@@ -731,12 +942,15 @@ class LocalSyncer:
                     paths.append(row["secondary_path"])
 
                 for stored in paths:
-                    status, err = self._verify_copy(Path(stored), xh, chunk)
+                    if row.get("storage_format") == "chunked":
+                        status, err = self._verify_chunked_copy(Path(stored), xh)
+                    else:
+                        status, err = self._verify_copy(Path(stored), xh, chunk)
                     if status == "ok":
                         verified += 1
                     elif status == "missing":
                         missing += 1
-                        errors.append({"file": name, "error": "Backup file missing from SSD"})
+                        errors.append({"file": name, "error": err or "Backup file missing from SSD"})
                     else:
                         failed += 1
                         errors.append({"file": name, "error": err or "Verification failed"})
@@ -773,13 +987,16 @@ class LocalSyncer:
                 paths.append(row["secondary_path"])
 
             for stored in paths:
-                status, err = self._verify_copy(Path(stored), xh, chunk)
+                if row.get("storage_format") == "chunked":
+                    status, err = self._verify_chunked_copy(Path(stored), xh)
+                else:
+                    status, err = self._verify_copy(Path(stored), xh, chunk)
                 if status == "ok":
                     verified += 1
                 elif status == "missing":
                     missing += 1
                     per_file_errors.append({
-                        "file": name, "error": "Backup file missing from SSD",
+                        "file": name, "error": err or "Backup file missing from SSD",
                     })
                 else:
                     failed += 1
@@ -809,6 +1026,33 @@ class LocalSyncer:
         return "ok", None
 
     # ── Pruning ───────────────────────────────────────────────────────────────
+
+    def _collect_garbage_chunks(self) -> int:
+        """Delete chunk files that no live file record references."""
+        ssd = getattr(self._config, "ssd_path", "")
+        if not isinstance(ssd, str) or not ssd:
+            return 0
+        if not (Path(ssd) / ".ghostbackup" / "chunks").exists():
+            return 0
+        rows = self._manifest.get_unreferenced_chunks()
+        if not isinstance(rows, list) or not rows:
+            return 0
+        keys: list[tuple[str, str]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            hash_hex = str(row.get("hash", ""))
+            key_fp = str(row.get("key_fingerprint", ""))
+            try:
+                self._chunk_store.delete_chunk_files(hash_hex, key_fp)
+            except ValueError:
+                continue
+            keys.append((hash_hex, key_fp))
+        if keys:
+            self._manifest.delete_chunks(keys)
+            for root in self._chunk_roots():
+                remove_empty_dirs(root)
+        return len(keys)
 
     def prune_old_backups(
         self,
@@ -887,6 +1131,14 @@ class LocalSyncer:
                     except OSError as e:
                         logger.warning(f"Could not prune mirror {mp}: {e}")
 
+                if f.get("storage_format") == "chunked":
+                    bp_gone = not bp.exists()
+                    mp_gone = not (mp and mp.exists())
+                    if bp_gone and mp_gone:
+                        self._manifest.remove_file_chunks_by_backup_path(
+                            f["backup_path"]
+                        )
+
             # Mark runs pruned only when files were actually deleted
             for date_str in pruned_dates:
                 next_day = (
@@ -894,10 +1146,12 @@ class LocalSyncer:
                 ).strftime("%Y-%m-%d")
                 self._manifest.mark_run_pruned(date_str, next_day)
 
+        removed_chunks = self._collect_garbage_chunks()
         logger.info(
             f"Prune complete — {removed} files removed, "
             f"{weekly_kept} weekly snapshots kept, "
-            f"{immutable_skipped} immutable skipped"
+            f"{immutable_skipped} immutable skipped, "
+            f"{removed_chunks} dedup chunks removed"
         )
         return {
             "removed":           removed,

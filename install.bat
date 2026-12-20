@@ -76,12 +76,12 @@ if errorlevel 1 (
     pause & exit /b 1
 )
 
-REM ── Step 4: VSS snapshot service ──────────────────────────────────────────
-echo  [4/5] Building VSS snapshot service...
+REM ── Step 4: Rust helpers (VSS snapshot service + storage engine) ──────────
+echo  [4/5] Building Rust helpers ^(VSS service + storage engine^)...
 cargo --version >nul 2>&1
 if errorlevel 1 (
-    echo  [WARN] Rust not found. VSS service will not be installed.
-    echo         Open-file snapshots need Rust: https://rustup.rs
+    echo  [WARN] Rust not found. VSS snapshots and dedup/compression will be off.
+    echo         Install Rust: https://rustup.rs
 ) else (
     cargo build --release --manifest-path vss-service\Cargo.toml
     if errorlevel 1 (
@@ -89,6 +89,10 @@ if errorlevel 1 (
     ) else (
         echo  Installing VSS service ^(Windows will ask for administrator rights^)...
         powershell -NoProfile -ExecutionPolicy Bypass -File "vss-service\install-vss-service.ps1" -ExePath "vss-service\target\release\ghostbackup-vss.exe"
+    )
+    python scripts\build_storage.py
+    if errorlevel 1 (
+        echo  [WARN] Storage engine build failed. Backups will use whole-file copies.
     )
 )
 

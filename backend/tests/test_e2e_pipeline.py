@@ -97,6 +97,7 @@ def _write_test_config(config_path: Path, source_path: Path, ssd_path: Path) -> 
         },
         "backup": {
             "verify_checksums": True,
+            "dedup_enabled": False,  # this suite covers the legacy whole-file format
             "version_count": 5,
             "exclude_patterns": [
                 "~$*", "*.tmp", "Thumbs.db", ".DS_Store",

@@ -50,6 +50,10 @@ carry a random token from `%ProgramData%\GhostBackup\vss.token`. Local users can
 read the token so the desktop app works without an administrator prompt. Files
 inside a snapshot keep their original Windows permissions.
 
+## Chunk Store (Deduplication and Compression)
+
+Deduplicated backups store content-defined chunks under `.ghostbackup/chunks` on each backup SSD. Chunks are compressed with zstd, then encrypted with AES-256-GCM using the same derived key as whole-file backups. Chunk file names are SHA-256 hashes of the plaintext chunks. Each chunk folder is separated by key fingerprint, so a key change does not reuse chunks encrypted with the old key. The small recipe files next to the backup paths contain only chunk hashes, sizes and key fingerprints, not file content. Chunk files and recipes keep the same SSD access permissions as whole-file backups.
+
 The following are **out of scope**:
 
 - Denial of service against the localhost-only FastAPI server

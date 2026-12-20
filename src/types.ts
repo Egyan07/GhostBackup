@@ -119,6 +119,8 @@ export interface BackupConfig {
   backup?: {
     verify_checksums?: boolean;
     vss_enabled?: boolean;
+    dedup_enabled?: boolean;
+    compression_level?: number;
     exclude_patterns?: string[];
   };
   sources?: SourceFolder[];

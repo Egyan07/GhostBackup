@@ -111,6 +111,7 @@ export default function BackupConfig() {
     max_file_size_gb: c.performance?.max_file_size_gb,
     verify_checksums: c.backup?.verify_checksums,
     vss_enabled: c.backup?.vss_enabled,
+    dedup_enabled: c.backup?.dedup_enabled,
     exclude_patterns: c.backup?.exclude_patterns,
   });
 
@@ -348,6 +349,29 @@ export default function BackupConfig() {
               <div style={{ fontSize: 13, fontWeight: 600 }}>Verify checksums after copy</div>
               <div className="text-xs text-tertiary">
                 Slower but detects corruption. Recommended.
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-12 mt-12">
+            <label className="toggle">
+              <input
+                type="checkbox"
+                aria-label="Deduplicate and compress backups"
+                checked={cfg.backup?.dedup_enabled ?? true}
+                onChange={(e) =>
+                  setCfg((c) =>
+                    c ? { ...c, backup: { ...c.backup, dedup_enabled: e.target.checked } } : c
+                  )
+                }
+              />
+              <span className="toggle-track" />
+              <span className="toggle-thumb" />
+            </label>
+            <div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Deduplicate and compress backups</div>
+              <div className="text-xs text-tertiary">
+                Stores unique chunks once with zstd compression. Saves space when files repeat or
+                change a little. Old backups stay restorable.
               </div>
             </div>
           </div>

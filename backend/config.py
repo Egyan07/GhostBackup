@@ -53,6 +53,8 @@ DEFAULTS: dict = {
     "backup": {
         "verify_checksums": True,
         "vss_enabled":      True,
+        "dedup_enabled":    True,
+        "compression_level": 3,
         "version_count":    5,
         "exclude_patterns": [
             "~$*", "*.tmp", "Thumbs.db", ".DS_Store",
@@ -335,6 +337,17 @@ class ConfigManager:
         return bool(self._data.get("backup", {}).get("vss_enabled", True))
 
     @property
+    def dedup_enabled(self) -> bool:
+        return bool(self._data.get("backup", {}).get("dedup_enabled", True))
+
+    @property
+    def compression_level(self) -> int:
+        value = self._data.get("backup", {}).get("compression_level", 3)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 3
+        return max(0, min(22, value))
+
+    @property
     def version_count(self) -> int:
         return self._data["backup"]["version_count"]
 
@@ -447,6 +460,10 @@ class ConfigManager:
             v = updates["immutable_days"]
             if not isinstance(v, int) or v < 7:
                 raise ValueError("immutable_days must be an integer >= 7")
+        if "compression_level" in updates:
+            v = updates["compression_level"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 22):
+                raise ValueError("compression_level must be an integer between 0 and 22")
         if "exclude_patterns" in updates:
             if not isinstance(updates["exclude_patterns"], list) or not all(
                 isinstance(p, str) for p in updates["exclude_patterns"]
@@ -468,6 +485,8 @@ class ConfigManager:
             "max_file_size_gb":          ("performance", "max_file_size_gb"),
             "verify_checksums":          ("backup",      "verify_checksums"),
             "vss_enabled":               ("backup",      "vss_enabled"),
+            "dedup_enabled":             ("backup",      "dedup_enabled"),
+            "compression_level":         ("backup",      "compression_level"),
             # version_count is stored in config but not yet enforced by the pruner.
             # It is intentionally excluded here so the API cannot write a value
             # that would silently have no effect.

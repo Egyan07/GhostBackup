@@ -7,7 +7,7 @@ Complete setup from scratch on the dedicated backup laptop.
 - Windows 10 or 11
 - Python 3.10 or later — [python.org](https://www.python.org/downloads/) *(tick "Add Python to PATH" during install)*
 - Node.js 22 or later — [nodejs.org](https://nodejs.org/)
-- Rust (optional, for the VSS open-file snapshot service) — [rustup.rs](https://rustup.rs)
+- Rust (for the VSS open-file snapshot service and the deduplication/compression storage engine) — [rustup.rs](https://rustup.rs). Without Rust the app runs, but open-file snapshots are off and backups fall back to whole-file copies.
 
 Verify the tools are installed before proceeding:
 
@@ -41,13 +41,14 @@ The installer will:
 2. Create a Python virtual environment (`.venv`)
 3. Install all Python packages from `backend/requirements.txt`
 4. Install all Node packages via `npm install --legacy-peer-deps`
-5. Ask you for:
+5. Build the Rust helpers: the VSS snapshot service and the deduplication/compression storage engine. If Rust is missing, both features are skipped and backups use whole-file copies.
+6. Ask you for:
    - The **source folder** to back up (your SharePoint-synced folder)
    - The **primary SSD drive path** (e.g. `D:\GhostBackup`)
    - An optional **secondary SSD path** for 3-2-1 redundancy
-6. Generate an AES-256-GCM encryption key and save it to `.env.local`
-7. Patch `backend/config/config.yaml` with your paths
-8. Create `start.bat` as a one-click launcher
+7. Generate an AES-256-GCM encryption key and save it to `.env.local`
+8. Patch `backend/config/config.yaml` with your paths
+9. Create `start.bat` as a one-click launcher
 
 ### Step 3 — Save the encryption key
 

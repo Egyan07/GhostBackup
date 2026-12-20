@@ -35,6 +35,12 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r backend/requirements.txt
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
+
       - name: Syntax check (all backend modules)
         run: python -m compileall backend/ -q
 
@@ -128,6 +134,12 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
 
       - name: Run E2E pipeline tests
         run: |

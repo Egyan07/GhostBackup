@@ -32,7 +32,13 @@ describe("BackupConfig", () => {
       ssd_path: "",
       schedule: { time: "08:00", timezone: "Europe/London" },
       performance: { concurrency: 4, max_file_size_gb: 5 },
-      backup: { verify_checksums: true, vss_enabled: true, exclude_patterns: [] },
+      backup: {
+        verify_checksums: true,
+        vss_enabled: true,
+        dedup_enabled: true,
+        compression_level: 3,
+        exclude_patterns: [],
+      },
       sources: [{ label: "Accounts", path: "/data/accounts", enabled: true }],
     });
     apiMocks.updateConfig.mockResolvedValue({});
@@ -124,6 +130,23 @@ describe("BackupConfig", () => {
     await waitFor(() =>
       expect(apiMocks.updateConfig).toHaveBeenCalledWith(
         expect.objectContaining({ vss_enabled: false })
+      )
+    );
+  });
+
+  it("includes the dedup toggle when saving", async () => {
+    render(<BackupConfig />);
+
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Deduplicate and compress backups",
+    });
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0]);
+
+    await waitFor(() =>
+      expect(apiMocks.updateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ dedup_enabled: false })
       )
     );
   });

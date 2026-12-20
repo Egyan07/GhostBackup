@@ -53,7 +53,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 7
+    _SCHEMA_VERSION = 8
 
     def _migrate(self) -> None:
         with self._lock:
@@ -246,6 +246,41 @@ class ManifestDB:
                 self._conn.commit()
                 logger.info("DB migrated to schema v7 (alerts)")
 
+            if current < 8:
+                # v8: content-defined chunk store and per-file chunk recipes
+                try:
+                    self._conn.execute(
+                        "ALTER TABLE files ADD COLUMN storage_format TEXT NOT NULL DEFAULT 'file'"
+                    )
+                except Exception:
+                    pass  # column may already exist
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS chunks (
+                        hash            TEXT NOT NULL,
+                        key_fingerprint TEXT NOT NULL,
+                        original_size   INTEGER NOT NULL,
+                        stored_size     INTEGER NOT NULL,
+                        compression     INTEGER NOT NULL DEFAULT 0,
+                        created_at      TEXT NOT NULL,
+                        PRIMARY KEY (hash, key_fingerprint)
+                    );
+                    CREATE TABLE IF NOT EXISTS file_chunks (
+                        file_id         INTEGER NOT NULL REFERENCES files(id),
+                        chunk_index     INTEGER NOT NULL,
+                        chunk_hash      TEXT NOT NULL,
+                        key_fingerprint TEXT NOT NULL,
+                        chunk_size      INTEGER NOT NULL,
+                        PRIMARY KEY (file_id, chunk_index)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_file_chunks_lookup
+                        ON file_chunks(chunk_hash, key_fingerprint);
+                    CREATE INDEX IF NOT EXISTS idx_files_format
+                        ON files(storage_format);
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 8")
+                self._conn.commit()
+                logger.info("DB migrated to schema v8 (chunk store)")
+
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
     def checkpoint(self) -> None:
@@ -336,14 +371,15 @@ class ManifestDB:
         file_meta: dict,
         backup_path: str,
         key_fingerprint: Optional[str] = None,
-    ) -> None:
+    ) -> Optional[int]:
         with self._lock:
-            self._conn.execute(
+            storage_format = file_meta.get("storage_format") or "file"
+            cur = self._conn.execute(
                 """INSERT INTO files
                     (run_id, source_label, name, original_path, backup_path,
                      secondary_path, size, xxhash, last_modified, transferred_at,
-                     key_fingerprint)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                     key_fingerprint, storage_format)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     run_id,
                     file_meta.get("source_label", file_meta.get("library", "")),
@@ -356,11 +392,106 @@ class ManifestDB:
                     file_meta.get("mtime"),
                     datetime.now(timezone.utc).isoformat(),
                     key_fingerprint,
+                    storage_format,
                 ),
             )
+            file_id = cur.lastrowid
+            chunks = file_meta.get("chunks") or []
+            if file_id is not None and isinstance(chunks, list) and chunks:
+                self._conn.executemany(
+                    """INSERT INTO file_chunks
+                        (file_id, chunk_index, chunk_hash, key_fingerprint, chunk_size)
+                       VALUES (?,?,?,?,?)""",
+                    [
+                        (
+                            file_id,
+                            index,
+                            str(chunk.get("hash", "")),
+                            str(chunk.get("key_fingerprint", "plain")),
+                            int(chunk.get("size", 0)),
+                        )
+                        for index, chunk in enumerate(chunks)
+                    ],
+                )
             self._record_file_count += 1
             if self._record_file_count % self._COMMIT_EVERY == 0:
                 self._conn.commit()
+            return int(file_id) if file_id is not None else None
+
+    # ── Chunk store bookkeeping ───────────────────────────────────────────────
+
+    def add_chunk(
+        self,
+        hash_hex: str,
+        key_fingerprint: str,
+        original_size: int,
+        stored_size: int,
+        compression: int,
+    ) -> None:
+        """Record a stored chunk. Commits happen with record_file/flush."""
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO chunks
+                    (hash, key_fingerprint, original_size, stored_size, compression, created_at)
+                   VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(hash, key_fingerprint) DO UPDATE SET
+                     original_size = excluded.original_size,
+                     stored_size   = excluded.stored_size,
+                     compression   = excluded.compression,
+                     created_at    = excluded.created_at""",
+                (
+                    hash_hex, key_fingerprint, original_size, stored_size,
+                    compression, datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def get_chunk(self, hash_hex: str, key_fingerprint: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM chunks WHERE hash = ? AND key_fingerprint = ?",
+                (hash_hex, key_fingerprint),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def remove_file_chunks_by_backup_path(self, backup_path: str) -> int:
+        """Drop chunk references for a pruned chunked file. Returns rows removed."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id FROM files WHERE backup_path = ? AND storage_format = 'chunked'",
+                (backup_path,),
+            ).fetchall()
+            removed = 0
+            for row in rows:
+                cur = self._conn.execute(
+                    "DELETE FROM file_chunks WHERE file_id = ?", (row["id"],)
+                )
+                removed += cur.rowcount
+            self._conn.commit()
+            return removed
+
+    def get_unreferenced_chunks(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT c.hash, c.key_fingerprint, c.original_size, c.stored_size,
+                          c.compression
+                   FROM chunks c
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM file_chunks fc
+                       WHERE fc.chunk_hash = c.hash
+                         AND fc.key_fingerprint = c.key_fingerprint
+                   )"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_chunks(self, keys: list[tuple[str, str]]) -> int:
+        if not keys:
+            return 0
+        with self._lock:
+            self._conn.executemany(
+                "DELETE FROM chunks WHERE hash = ? AND key_fingerprint = ?", keys
+            )
+            self._conn.commit()
+            return len(keys)
 
     # ── File hash cache (incremental detection) ───────────────────────────────
 
@@ -414,7 +545,7 @@ class ManifestDB:
         source file, and no other row still points at this stored path."""
         with self._lock:
             rows = self._conn.execute(
-                """SELECT f.backup_path, f.secondary_path, f.size, r.started_at
+                """SELECT f.backup_path, f.secondary_path, f.size, f.storage_format, r.started_at
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ?
@@ -442,7 +573,8 @@ class ManifestDB:
         """
         with self._lock:
             rows = self._conn.execute(
-                """SELECT DISTINCT f.backup_path, f.secondary_path, f.xxhash, f.name
+                """SELECT DISTINCT f.backup_path, f.secondary_path, f.xxhash, f.name,
+                                  f.storage_format
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ? AND r.status != 'failed'

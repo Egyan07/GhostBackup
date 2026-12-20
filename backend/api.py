@@ -323,6 +323,8 @@ class ConfigUpdateRequest(BaseModel):
     max_file_size_gb:          Optional[int]       = None
     verify_checksums:          Optional[bool]      = None
     vss_enabled:               Optional[bool]      = None
+    dedup_enabled:             Optional[bool]      = None
+    compression_level:         Optional[int]       = None
     exclude_patterns:          Optional[list[str]] = None
     watcher_enabled:           Optional[bool]      = None
     circuit_breaker_threshold: Optional[float]     = None
