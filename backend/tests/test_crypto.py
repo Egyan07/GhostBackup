@@ -48,7 +48,7 @@ class TestCryptoEnabled:
 
 class TestRoundTrip:
     def test_encrypt_then_decrypt_restores_plaintext(self, crypto, tmp_path):
-        plaintext = b"Hello, Red Parrot Accounting! Invoice #1234."
+        plaintext = b"Hello, GhostBackup! Invoice #1234."
         src = tmp_path / "invoice.xlsx"
         src.write_bytes(plaintext)
         dst_enc = tmp_path / "invoice.xlsx.enc"

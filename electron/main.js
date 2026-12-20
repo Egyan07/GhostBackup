@@ -452,7 +452,7 @@ function createTray() {
     : nativeImage.createEmpty();
 
   tray = new Tray(icon);
-  tray.setToolTip("GhostBackup — Red Parrot Accounting");
+  tray.setToolTip("GhostBackup");
 
   const rebuildMenu = () => {
     const startupEnabled = isRegisteredInStartup();

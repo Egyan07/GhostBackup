@@ -63,8 +63,8 @@ smtp:
   host: smtp.office365.com
   port: 587
   use_tls: true
-  user: ""                   # e.g. backup@redparrot.co.uk
-  recipients: []             # e.g. ["it@redparrot.co.uk"]
+  user: ""                   # e.g. backup@example.com
+  recipients: []             # e.g. ["it@example.com"]
   # Password: set GHOSTBACKUP_SMTP_PASSWORD in .env.local
 
 logging:

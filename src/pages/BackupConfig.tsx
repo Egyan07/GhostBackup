@@ -233,7 +233,7 @@ export default function BackupConfig() {
             className="fi flex-1"
             value={cfg.ssd_path || ""}
             onChange={(e) => setCfg((c) => (c ? { ...c, ssd_path: e.target.value } : c))}
-            placeholder="e.g. D:\GhostBackup  or  E:\Backups\RedParrot"
+            placeholder="e.g. D:\GhostBackup  or  E:\Backups\Accounts"
           />
           <button className="btn btn-secondary btn-sm" onClick={pickSsd}>
             Browse…

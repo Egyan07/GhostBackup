@@ -7,6 +7,7 @@ summaries and failure notifications.
 """
 
 import asyncio
+import base64
 import html as _html
 import logging
 import smtplib
@@ -14,6 +15,7 @@ import ssl
 import threading
 from collections import deque
 from datetime import datetime, timezone
+from functools import lru_cache
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -26,35 +28,92 @@ logger = logging.getLogger("reporter")
 
 REPORT_DIR = Path(__file__).parent / "reports"
 
-_HEALTH_REPORT_CSS = (
-    '@page{size:A4;margin:14mm}'
-    '*{box-sizing:border-box}'
-    'body{font-family:"Segoe UI",Arial,sans-serif;color:#12141a;margin:0;font-size:11px}'
-    '.header{background:#12141a;color:#fff;border-radius:10px;padding:20px 24px;'
-    'display:flex;justify-content:space-between;align-items:flex-end}'
-    '.brand{font-size:22px;font-weight:800;letter-spacing:-0.3px}'
-    '.brand span{color:#9b8cff}'
-    '.title{font-size:10px;text-transform:uppercase;letter-spacing:1.6px;color:#9ca3af;margin-top:2px}'
-    '.meta{text-align:right;font-size:10px;color:#9ca3af;line-height:1.6}'
-    'h2{font-size:10px;text-transform:uppercase;letter-spacing:1.2px;color:#6b7280;'
-    'margin:22px 0 8px}'
-    '.stats{display:flex;gap:10px;margin-top:16px}'
-    '.stat,.box{flex:1;border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px}'
-    '.stat .k,.box .label{font-size:8.5px;text-transform:uppercase;letter-spacing:1px;'
-    'color:#6b7280;margin-bottom:4px}'
-    '.stat .v{font-size:17px;font-weight:800}'
-    '.grid{display:flex;gap:10px}'
-    '.box .value{font-size:11.5px;font-weight:600;overflow-wrap:anywhere}'
-    '.box .sub{font-size:9px;color:#9ca3af;margin-top:2px}'
-    'table{width:100%;border-collapse:collapse;border:1px solid #e5e7eb;'
-    'border-radius:8px;overflow:hidden}'
-    'th{background:#f5f6fa;text-align:left;font-size:8.5px;text-transform:uppercase;'
-    'letter-spacing:1px;color:#6b7280;padding:7px 10px;border:0}'
-    'td{padding:7px 10px;border-top:1px solid #e5e7eb}'
-    '.pill{font-weight:700;font-size:9px;letter-spacing:0.6px}'
-    '.footer{margin-top:24px;padding-top:10px;border-top:1px solid #e5e7eb;'
-    'font-size:9px;color:#9ca3af;display:flex;justify-content:space-between}'
+# Tokens mirror src/styles.css (day register): tinted paper, ink, hairline rules, stamp red.
+_HEALTH_REPORT_CSS = """
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+@page{size:A4;margin:13mm 14mm}
+html,body{margin:0;padding:0;background:#e7e9e3}
+body{font-family:"Archivo","Segoe UI",system-ui,sans-serif;font-size:11.5px;line-height:1.5;color:#16201c;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+.mono{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+.masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding-bottom:11px;border-bottom:1px solid #b9bfb3}
+.brand{display:flex;align-items:center;gap:9px;min-width:0}
+.mark{color:#16201c;flex-shrink:0}
+.brand-name{font-size:19px;font-weight:600;letter-spacing:-0.015em;line-height:1.15;color:#16201c}
+.doc{text-align:right;flex-shrink:0}
+.doc-top{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.doc-kind{font-size:10px;font-weight:600;letter-spacing:0.11em;text-transform:uppercase;color:#9b2d26}
+.doc-meta{margin-top:3px;font-size:10px;color:#6b776f;line-height:1.5}
+.register{display:flex;margin-top:13px;border-top:1px solid #b9bfb3;border-bottom:1px solid #d5d9cf}
+.reg{flex:1;min-width:0;padding:10px 12px 11px;border-left:1px solid #d5d9cf}
+.reg:first-child{padding-left:0;border-left:0}
+.reg:last-child{padding-right:0}
+.reg-label{display:flex;align-items:center;gap:5px;margin-bottom:5px;font-size:10.5px;font-weight:500;color:#6b776f}
+.reg-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
+.reg-value{font-size:20px;font-weight:600;letter-spacing:-0.02em;line-height:1.1;color:#16201c}
+.reg-value.small{font-size:12.5px;font-weight:500;letter-spacing:0;line-height:1.4;white-space:nowrap}
+.reg-sub{margin-top:4px;font-size:10px;color:#6b776f}
+.cards{display:flex;gap:12px;align-items:stretch;margin-top:13px}
+.card{flex:1;min-width:0;break-inside:avoid;background:#f9faf6;border:1px solid #d5d9cf;border-radius:3px;padding:12px 15px 4px}
+.card-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding-bottom:8px;border-bottom:1px solid #d5d9cf}
+.card-title{font-size:12.5px;font-weight:600;letter-spacing:-0.005em;color:#16201c}
+.card-note{font-size:10px;color:#6b776f}
+.fact{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:8px 0;border-bottom:1px solid #d5d9cf}
+.fact:last-child{border-bottom:0}
+.fact-label{flex-shrink:0;font-size:11px;color:#6b776f}
+.fact-body{min-width:0;text-align:right}
+.fact-value{font-size:11.5px;font-weight:500;color:#16201c;overflow-wrap:anywhere}
+.fact-value.muted{color:#949e96;font-weight:400}
+.fact-sub{margin-top:1px;font-size:9.5px;color:#6b776f}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid transparent;border-radius:2px;font-size:9.5px;font-weight:600;line-height:1.45;white-space:nowrap;vertical-align:middle}
+.pill-dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex-shrink:0}
+.pill-success{background:rgba(34,104,74,.10);border-color:rgba(34,104,74,.30);color:#22684a}
+.pill-partial{background:rgba(138,90,18,.10);border-color:rgba(138,90,18,.30);color:#8a5a12}
+.pill-failed{background:rgba(160,44,37,.10);border-color:rgba(160,44,37,.30);color:#a02c25}
+.pill-neutral{background:#eff1ea;border-color:#d5d9cf;color:#6b776f}
+.history{break-inside:auto;margin-top:13px;background:#f9faf6;border:1px solid #d5d9cf;border-radius:3px;padding:12px 15px 6px}
+.history .card-head{margin-bottom:2px;break-after:avoid}
+table{width:100%;border-collapse:collapse;font-size:11px}
+thead{display:table-header-group}
+tr{break-inside:avoid}
+th{padding:7px 8px 6px;border-bottom:1px solid #b9bfb3;text-align:left;font-size:10px;font-weight:500;color:#6b776f;white-space:nowrap}
+th.num,td.num{text-align:right}
+th:first-child,td:first-child{padding-left:0}
+th:last-child,td:last-child{padding-right:0}
+td{padding:6px 8px;border-bottom:1px solid #d5d9cf;color:#54615b;vertical-align:middle}
+tbody tr:last-child td{border-bottom:0}
+td.id,td.date,td.num{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-size:10px;white-space:nowrap}
+td.id{color:#6b776f}
+td.date{color:#54615b}
+td.num{color:#16201c}
+td.err-zero{color:#949e96}
+td.err-bad{color:#a02c25;font-weight:500}
+td.empty{padding:20px 0;text-align:center;color:#6b776f}
+.footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:13px;padding-top:8px;border-top:1px solid #b9bfb3;font-size:9.5px;color:#6b776f}
+"""
+
+_FONT_DIR = Path(__file__).parent / "assets" / "fonts"
+_REPORT_FONTS = (
+    ("Archivo", "400 700", "archivo-400-700-latin.woff2"),
+    ("IBM Plex Mono", "400", "ibm-plex-mono-400-latin.woff2"),
+    ("IBM Plex Mono", "500", "ibm-plex-mono-500-latin.woff2"),
 )
+
+
+@lru_cache(maxsize=1)
+def _report_font_css() -> str:
+    """Embed the app fonts so the report looks the same offline and in the PDF."""
+    parts = []
+    for family, weight, filename in _REPORT_FONTS:
+        try:
+            data = base64.b64encode((_FONT_DIR / filename).read_bytes()).decode("ascii")
+        except OSError:
+            continue
+        parts.append(
+            f'@font-face{{font-family:"{family}";font-style:normal;font-weight:{weight};'
+            f'src:url(data:font/woff2;base64,{data}) format("woff2")}}'
+        )
+    return "".join(parts)
+
 
 AlertLevel = Literal["info", "warn", "error", "critical"]
 
@@ -260,7 +319,6 @@ class Reporter:
 <div style="max-width:560px;margin:32px auto;background:#13141a;border:1px solid #1e2030;border-radius:12px;overflow:hidden">
   <div style="background:#1a1d26;padding:20px 24px;border-bottom:1px solid #1e2030">
     <div style="font-size:16px;font-weight:700;color:#f0f1f5">GhostBackup</div>
-    <div style="font-size:11px;color:#555872;letter-spacing:1px;text-transform:uppercase">Red Parrot Accounting</div>
   </div>
   <div style="padding:20px 24px;border-left:4px solid {colour}">
     <div style="font-size:11px;font-weight:600;color:{colour};text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">{icon} {level.upper()} ALERT{tag}</div>
@@ -344,7 +402,6 @@ class Reporter:
 <div style="max-width:560px;margin:32px auto;background:#13141a;border:1px solid #1e2030;border-radius:12px;overflow:hidden">
   <div style="background:#1a1d26;padding:20px 24px;border-bottom:1px solid #1e2030">
     <div style="font-size:16px;font-weight:700;color:#f0f1f5">GhostBackup</div>
-    <div style="font-size:11px;color:#555872;letter-spacing:1px;text-transform:uppercase">Red Parrot Accounting</div>
   </div>
   <div style="padding:24px;border-left:4px solid #34d399">
     <div style="font-size:18px;font-weight:700;color:#34d399;margin-bottom:8px">✓ SMTP Verified</div>
@@ -428,9 +485,7 @@ class Reporter:
             f'<div style="max-width:600px;margin:32px auto;background:#13141a;'
             f'border:1px solid #1e2030;border-radius:12px;overflow:hidden">'
             f'<div style="background:#1a1d26;padding:20px 24px;border-bottom:1px solid #1e2030">'
-            f'<div style="font-size:17px;font-weight:800;color:#f0f1f5">GhostBackup</div>'
-            f'<div style="font-size:11px;color:#555872;letter-spacing:1px;text-transform:uppercase">'
-            f'Red Parrot Accounting</div></div>'
+            f'<div style="font-size:17px;font-weight:800;color:#f0f1f5">GhostBackup</div></div>'
             f'<div style="padding:24px;border-bottom:1px solid #1e2030;border-left:4px solid {status_colour}">'
             f'<div style="font-size:20px;font-weight:800;color:#f0f1f5">'
             f'{status_icon} Run #{run_id} — {status.upper()}</div>'
@@ -509,6 +564,18 @@ def _fmt_report_time(iso: Optional[str]) -> str:
     return iso[:16].replace("T", " ")
 
 
+def _status_pill(status: str) -> str:
+    tone = {
+        "success": "pill-success",
+        "partial": "pill-partial",
+        "failed":  "pill-failed",
+    }.get(status, "pill-neutral")
+    return (
+        f'<span class="pill {tone}"><span class="pill-dot"></span>'
+        f'{_html.escape(status.upper())}</span>'
+    )
+
+
 def build_health_report_html(runs: list[dict], meta: dict) -> str:
     """Build the self-contained health report page that the app prints to PDF."""
     esc = _html.escape
@@ -517,90 +584,154 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     failed  = sum(1 for r in runs if r.get("status") == "failed")
     last_ok = next((r for r in runs if r.get("status") == "success"), None)
 
-    colours = {"success": "#059669", "partial": "#d97706", "failed": "#dc2626"}
     rows = "".join(
         "<tr>"
-        f"<td>#{esc(str(r.get('id', '')))}</td>"
-        f"<td>{esc(str(r.get('started_at', ''))[:10])}</td>"
-        f'<td><span class="pill" style="color:{colours.get(str(r.get("status", "")), "#6b7280")}">'
-        f"{esc(str(r.get('status', 'unknown')).upper())}</span></td>"
-        f"<td>{esc(str(r.get('files_transferred', 0)))}</td>"
-        f"<td>{esc(str(r.get('bytes_human', '—')))}</td>"
-        f"<td>{esc(str(r.get('duration_human', '—')))}</td>"
-        f'<td style="color:{"#dc2626" if r.get("files_failed") else "#6b7280"}">'
-        f"{esc(str(r.get('files_failed', 0)))}</td>"
+        f'<td class="id">#{esc(str(r.get("id", "")))}</td>'
+        f'<td class="date">{esc(str(r.get("started_at", ""))[:10])}</td>'
+        f'<td>{_status_pill(str(r.get("status", "unknown")))}</td>'
+        f'<td class="num">{esc(str(r.get("files_transferred", 0)))}</td>'
+        f'<td class="num">{esc(str(r.get("bytes_human", "—")))}</td>'
+        f'<td class="num">{esc(str(r.get("duration_human", "—")))}</td>'
+        f'<td class="num {"err-bad" if r.get("files_failed") else "err-zero"}">'
+        f'{esc(str(r.get("files_failed", 0)))}</td>'
         "</tr>"
         for r in runs
-    ) or '<tr><td colspan="7" style="text-align:center;color:#9ca3af">No runs recorded yet</td></tr>'
+    ) or '<tr><td colspan="7" class="empty">No runs recorded yet</td></tr>'
 
     verify = meta.get("last_verify")
+    verify_bad = False
     if isinstance(verify, dict):
-        bad = bool(verify.get("failed") or verify.get("missing"))
+        verify_bad = bool(verify.get("failed") or verify.get("missing"))
         verify_html = (
-            f'<div class="value" style="color:{"#dc2626" if bad else "#059669"}">'
-            f"{verify.get('verified', 0)} OK · {verify.get('failed', 0)} corrupt · "
-            f"{verify.get('missing', 0)} missing</div>"
-            f'<div class="sub">{esc(_fmt_report_time(verify.get("ran_at")))} UTC</div>'
+            f'<div class="fact-body"><div class="fact-value mono" '
+            f'style="color:{"#a02c25" if verify_bad else "#22684a"}">'
+            f"{esc(str(verify.get('verified', 0)))} OK · "
+            f"{esc(str(verify.get('failed', 0)))} corrupt · "
+            f"{esc(str(verify.get('missing', 0)))} missing</div>"
+            f'<div class="fact-sub mono">{esc(_fmt_report_time(verify.get("ran_at")))} UTC</div></div>'
         )
     else:
-        verify_html = '<div class="value" style="color:#6b7280">Not run yet</div>'
+        verify_html = '<div class="fact-body"><div class="fact-value muted">Not run yet</div></div>'
 
     drill = meta.get("last_drill")
-    drill_html = (
-        f'<div class="value">{esc(_fmt_report_time(drill))}</div>'
-        if drill else '<div class="value" style="color:#6b7280">No drill recorded</div>'
+    if drill:
+        drill_html = (
+            f'<div class="fact-body"><div class="fact-value mono">'
+            f'{esc(_fmt_report_time(drill))}</div></div>'
+        )
+    else:
+        drill_html = '<div class="fact-body"><div class="fact-value muted">No drill recorded</div></div>'
+
+    encryption = str(meta.get("encryption", ""))
+    enc_on = encryption.lower() == "enabled"
+    encrypt_html = (
+        '<div class="fact-body"><span class="pill '
+        f'{"pill-success" if enc_on else "pill-neutral"}">'
+        f'<span class="pill-dot"></span>{esc(encryption or "Unknown")}</span></div>'
     )
+
+    latest_status = str(runs[0].get("status", "")) if runs else ""
+    if not runs:
+        verdict, verdict_tone = "NO HISTORY", "pill-neutral"
+    elif latest_status == "failed" or verify_bad:
+        verdict, verdict_tone = "ATTENTION", "pill-failed"
+    elif latest_status == "partial":
+        verdict, verdict_tone = "PARTIAL", "pill-partial"
+    else:
+        verdict, verdict_tone = "HEALTHY", "pill-success"
+
+    success_rate = f"{round(ok / len(runs) * 100)}% success rate" if runs else "No runs yet"
     last_ok_text = (
-        f"Run #{esc(str(last_ok.get('id', '')))} · {esc(str(last_ok.get('started_at', ''))[:10])}"
-        if last_ok else "Never"
+        f"Run #{esc(str(last_ok.get('id', '')))}" if last_ok else "Never"
+    )
+    last_ok_sub = (
+        f"{esc(_fmt_report_time(last_ok.get('started_at')))} UTC"
+        if last_ok else "No successful run yet"
+    )
+    generated = esc(str(meta.get("generated", "")))
+    version   = esc(str(meta.get("version", "")))
+    version_note = f" · v{version}" if version else ""
+
+    def fact(label: str, body_html: str) -> str:
+        return (
+            f'<div class="fact"><div class="fact-label">{esc(label)}</div>'
+            f'{body_html}</div>'
+        )
+
+    logo = (
+        '<svg class="mark" width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">'
+        '<path fill="currentColor" fill-rule="evenodd" '
+        'd="M6 24.5V14a10 10 0 0 1 20 0v10.5Q23.5 20.4 21 24.5Q18.5 20.4 16 24.5'
+        'Q13.5 20.4 11 24.5Q8.5 20.4 6 24.5Z M12.4 11.7a1.6 1.6 0 1 0 0 3.2 '
+        '1.6 1.6 0 1 0 0-3.2Z M19.6 11.7a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 1 0 0-3.2Z"/></svg>'
     )
 
     body = (
-        '<div class="header">'
-        '<div><div class="brand">Ghost<span>Backup</span></div>'
-        '<div class="title">Health Report</div></div>'
-        f'<div class="meta">Generated {esc(str(meta.get("generated", "")))}<br>'
-        f'Version {esc(str(meta.get("version", "")))}</div></div>'
-        '<div class="stats">'
-        f'<div class="stat"><div class="k">Total runs</div><div class="v">{len(runs)}</div></div>'
-        f'<div class="stat"><div class="k">Success</div><div class="v" style="color:#059669">{ok}</div></div>'
-        f'<div class="stat"><div class="k">Partial</div><div class="v" style="color:#d97706">{partial}</div></div>'
-        f'<div class="stat"><div class="k">Failed</div><div class="v" style="color:#dc2626">{failed}</div></div>'
-        f'<div class="stat"><div class="k">Last backup</div>'
-        f'<div class="v" style="font-size:12px">{last_ok_text}</div></div>'
+        '<header class="masthead">'
+        '<div class="brand">'
+        f'{logo}'
+        '<div class="brand-name">GhostBackup</div>'
         '</div>'
-        '<h2>Backup configuration</h2>'
-        '<div class="grid">'
-        f'<div class="box"><div class="label">Schedule</div>'
-        f'<div class="value">{esc(str(meta.get("schedule", "")))}</div></div>'
-        f'<div class="box"><div class="label">Primary SSD</div>'
-        f'<div class="value">{esc(str(meta.get("ssd_path", "")))}</div></div>'
-        f'<div class="box"><div class="label">Mirror SSD</div>'
-        f'<div class="value">{esc(str(meta.get("secondary_ssd_path", "")))}</div></div>'
+        '<div class="doc">'
+        '<div class="doc-top"><span class="doc-kind">Health Report</span>'
+        f'<span class="pill {verdict_tone}"><span class="pill-dot"></span>{verdict}</span></div>'
+        f'<div class="doc-meta mono">Generated {generated}</div>'
+        f'<div class="doc-meta mono">Version {version or "—"}</div>'
         '</div>'
-        '<h2>Protection status</h2>'
-        '<div class="grid">'
-        f'<div class="box"><div class="label">Encryption</div>'
-        f'<div class="value">{esc(str(meta.get("encryption", "")))}</div></div>'
-        f'<div class="box"><div class="label">Retention</div>'
-        f'<div class="value">{esc(str(meta.get("retention", "")))}</div></div>'
-        f'<div class="box"><div class="label">Last verification</div>{verify_html}</div>'
-        f'<div class="box"><div class="label">Last restore drill</div>{drill_html}</div>'
+        '</header>'
+        '<section class="register">'
+        '<div class="reg"><div class="reg-label">Total runs</div>'
+        f'<div class="reg-value">{len(runs)}</div>'
+        '<div class="reg-sub">In this report</div></div>'
+        '<div class="reg"><div class="reg-label">'
+        '<span class="reg-dot" style="background:#22684a"></span>Success</div>'
+        f'<div class="reg-value">{ok}</div>'
+        f'<div class="reg-sub">{esc(success_rate)}</div></div>'
+        '<div class="reg"><div class="reg-label">'
+        '<span class="reg-dot" style="background:#8a5a12"></span>Partial</div>'
+        f'<div class="reg-value">{partial}</div>'
+        '<div class="reg-sub">Files failed or skipped</div></div>'
+        '<div class="reg"><div class="reg-label">'
+        '<span class="reg-dot" style="background:#a02c25"></span>Failed</div>'
+        f'<div class="reg-value">{failed}</div>'
+        '<div class="reg-sub">Run did not complete</div></div>'
+        '<div class="reg"><div class="reg-label">Last successful backup</div>'
+        f'<div class="reg-value small mono">{last_ok_text}</div>'
+        f'<div class="reg-sub">{last_ok_sub}</div></div>'
+        '</section>'
+        '<div class="cards">'
+        '<section class="card">'
+        '<div class="card-head"><div class="card-title">Backup configuration</div></div>'
+        + fact("Schedule", f'<div class="fact-body"><div class="fact-value">{esc(str(meta.get("schedule", "")))}</div></div>')
+        + fact("Primary SSD", f'<div class="fact-body"><div class="fact-value mono">{esc(str(meta.get("ssd_path", "")))}</div></div>')
+        + fact("Mirror SSD", f'<div class="fact-body"><div class="fact-value mono">{esc(str(meta.get("secondary_ssd_path", "")))}</div></div>')
+        + '</section>'
+        '<section class="card">'
+        '<div class="card-head"><div class="card-title">Protection status</div></div>'
+        + fact("Encryption", encrypt_html)
+        + fact("Retention", f'<div class="fact-body"><div class="fact-value">{esc(str(meta.get("retention", "")))}</div></div>')
+        + fact("Last verification", verify_html)
+        + fact("Last restore drill", drill_html)
+        + '</section>'
         '</div>'
-        '<h2>Run history (last 30 runs)</h2>'
+        '<section class="history">'
+        '<div class="card-head"><div class="card-title">Run history</div>'
+        f'<div class="card-note">Last {len(runs)} runs</div></div>'
         '<table><thead><tr>'
-        '<th>#</th><th>Date</th><th>Status</th><th>Files</th>'
-        '<th>Data</th><th>Duration</th><th>Errors</th>'
+        '<th>#</th><th>Date</th><th>Status</th><th class="num">Files</th>'
+        '<th class="num">Data</th><th class="num">Duration</th><th class="num">Errors</th>'
         f'</tr></thead><tbody>{rows}</tbody></table>'
+        '</section>'
         '<div class="footer">'
         '<span>GhostBackup · Health Report</span>'
-        f'<span>{esc(str(meta.get("generated", "")))}</span>'
+        f'<span class="mono">{generated}{version_note}</span>'
         '</div>'
     )
     return (
-        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<title>GhostBackup Health Report</title>'
-        f'<style>{_HEALTH_REPORT_CSS}</style></head><body>{body}</body></html>'
+        f'<style>{_report_font_css()}{_HEALTH_REPORT_CSS}</style></head>'
+        f'<body>{body}</body></html>'
     )
 
 

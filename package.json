@@ -1,7 +1,7 @@
 {
   "name": "ghostbackup",
   "version": "3.4.3",
-  "description": "SharePoint daily auto-backup system for Red Parrot Accounting",
+  "description": "SharePoint daily auto-backup system",
   "author": "Egyan07",
   "license": "MIT",
   "engines": {
@@ -63,9 +63,9 @@
     "wait-on": "8.0.0"
   },
   "build": {
-    "appId": "com.redparrot.ghostbackup",
+    "appId": "com.ghostbackup.app",
     "productName": "GhostBackup",
-    "copyright": "Red Parrot Accounting",
+    "copyright": "GhostBackup",
     "icon": "assets/icon.png",
     "directories": {
       "output": "release"

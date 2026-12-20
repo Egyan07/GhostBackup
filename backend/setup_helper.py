@@ -55,7 +55,7 @@ def main() -> int:
     # ── Ask for backup paths ───────────────────────────────────────────────
     print("  Where are the files you want to back up?")
     print("  This is usually the folder synced from SharePoint on this laptop.")
-    print("  Example: C:\\Users\\admin\\RedParrot\\Clients")
+    print("  Example: C:\\Users\\admin\\Backups\\Clients")
     source_path = input("  Source path: ").strip()
     print()
 

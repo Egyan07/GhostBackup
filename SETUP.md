@@ -63,9 +63,9 @@ Open `backend\config\config.yaml` and fill in the `smtp` block:
 smtp:
   host: smtp.office365.com
   port: 587
-  user: backup@redparrot.co.uk
+  user: backup@example.com
   recipients:
-    - it@redparrot.co.uk
+    - it@example.com
 ```
 
 Then add your Office 365 app password to `.env.local`:
@@ -142,7 +142,7 @@ ssd_path: "E:\\"
 
 sources:
   - label: Accounts
-    path: "C:\\Users\\YourName\\SharePoint\\Red Parrot\\Accounts"
+    path: "C:\\Users\\YourName\\SharePoint\\Accounts"
     enabled: true
 ```
 
