@@ -478,7 +478,8 @@ class LocalSyncer:
         label    = file_meta["source_label"]
         rel_path = file_meta["rel_path"]
         src      = Path(file_meta["original_path"])
-        dest     = ssd_root / _sanitise_label(label) / rel_path
+        # One folder per run keeps the previous copy until prune removes it.
+        dest     = ssd_root / _sanitise_label(label) / f"run_{run_id}" / rel_path
         dest_tmp = dest.with_suffix(dest.suffix + ".ghosttmp")
 
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -807,6 +808,11 @@ class LocalSyncer:
 
             pruned_dates: set[str] = set()
             for f, backed_up in dated:
+                bp = Path(f["backup_path"])
+                mirror = f.get("secondary_path")
+                mp = Path(mirror) if mirror else None
+                if not bp.exists() and not (mp and mp.exists()):
+                    continue
                 if backed_up > guard_cutoff:
                     continue
                 if backed_up > immutable_cutoff:
@@ -817,7 +823,6 @@ class LocalSyncer:
                 if backed_up >= weekly_cutoff and newest_in_week[week] == backed_up:
                     weekly_kept += 1
                     continue
-                bp = Path(f["backup_path"])
                 if bp.exists():
                     try:
                         bp.unlink()
@@ -829,14 +834,11 @@ class LocalSyncer:
 
                 # The mirror copy lives on the second SSD and is pruned on the
                 # same schedule, or that drive grows forever.
-                mirror = f.get("secondary_path")
-                if mirror:
-                    mp = Path(mirror)
-                    if mp.exists():
-                        try:
-                            mp.unlink()
-                        except OSError as e:
-                            logger.warning(f"Could not prune mirror {mp}: {e}")
+                if mp and mp.exists():
+                    try:
+                        mp.unlink()
+                    except OSError as e:
+                        logger.warning(f"Could not prune mirror {mp}: {e}")
 
             # Mark runs pruned only when files were actually deleted
             for date_str in pruned_dates:

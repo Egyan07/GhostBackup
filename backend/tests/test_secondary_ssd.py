@@ -69,9 +69,10 @@ def test_copy_file_records_secondary_path(tmp_path):
     meta = _meta(src)
     primary = syncer.copy_file(meta, run_id=1)
 
-    expected = Path(cfg.secondary_ssd_path) / "Accounts" / "invoice.xlsx"
-    assert (Path(cfg.secondary_ssd_path) / "Accounts" / "invoice.xlsx").exists()
+    expected = Path(cfg.secondary_ssd_path) / "Accounts" / "run_1" / "invoice.xlsx"
+    assert (Path(cfg.secondary_ssd_path) / "Accounts" / "run_1" / "invoice.xlsx").exists()
     assert meta.get("secondary_path") == str(expected)
+    assert Path(primary) == Path(cfg.ssd_path) / "Accounts" / "run_1" / "invoice.xlsx"
     assert Path(primary).exists()
 
 
@@ -127,10 +128,14 @@ def test_record_file_stores_secondary_path(db):
     }
     run_id = db.create_run()
     assert run_id is not None
-    db.record_file(run_id, meta, r"D:\GhostBackup\Accounts\invoice.xlsx")
+    db.record_file(run_id, meta, r"D:\GhostBackup\Accounts\run_1\invoice.xlsx")
 
     files = db.get_files(run_id)
     assert files[0]["secondary_path"] == meta["secondary_path"]
+
+    # A newer copy makes the first copy a prune candidate.
+    run_2 = db.create_run()
+    db.record_file(run_2, meta, r"D:\GhostBackup\Accounts\run_2\invoice.xlsx")
 
     prune_rows = db.get_backup_files_for_prune("Accounts", "2999-01-01T00:00:00+00:00")
     assert prune_rows[0]["secondary_path"] == meta["secondary_path"]

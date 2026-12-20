@@ -301,3 +301,25 @@ class TestHealthReport:
     def test_report_escapes_dynamic_text(self):
         html = build_health_report_html([], {"version": "<script>"})
         assert "<script>" not in html
+
+    def test_report_flags_a_cancelled_latest_run(self):
+        html = build_health_report_html(
+            [{"id": 6, "status": "cancelled", "started_at": "2026-04-01",
+              "files_transferred": 119, "bytes_human": "1.5 GB",
+              "duration_human": "3m 58s", "files_failed": 0}],
+            {"version": "3.4.3"},
+        )
+        assert "ATTENTION" in html
+        assert "was cancelled" in html
+
+    def test_report_flags_failed_verification(self):
+        html = build_health_report_html(
+            [{"id": 1, "status": "success", "started_at": "2026-01-01",
+              "files_transferred": 5, "bytes_human": "10 MB",
+              "duration_human": "1m", "files_failed": 0}],
+            {"version": "3.4.3", "last_verify": {
+                "ran_at": "2026-01-02T04:00:00", "verified": 4,
+                "failed": 1, "missing": 0}},
+        )
+        assert "ATTENTION" in html
+        assert "corrupt or missing" in html

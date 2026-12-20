@@ -391,3 +391,74 @@ def test_prune_deletes_weekly_snapshot_past_weekly_window(tmp_path):
     assert result["removed"] == 1
     assert result["weekly_kept"] == 0
     assert not old_file.exists()
+
+
+def test_prune_keeps_the_current_copy_and_removes_the_old_version(tmp_path):
+    """A changed file keeps both versions until prune removes the superseded one."""
+    from datetime import datetime, timezone, timedelta
+    from pathlib import Path
+    from manifest import ManifestDB
+    from syncer import LocalSyncer, _hash_file
+
+    src = tmp_path / "source" / "invoice.xlsx"
+    src.parent.mkdir()
+    src.write_bytes(b"version 1")
+
+    cfg = _prune_cfg()
+    cfg.ssd_path = str(tmp_path / "ssd")
+    cfg.chunk_size_bytes = 65536
+    cfg.verify_checksums = False
+    cfg.exclude_patterns = []
+    cfg.max_file_size_bytes = 5 * 1024 ** 3
+
+    def meta() -> dict:
+        stat = src.stat()
+        return {
+            "source_label":  "Accounts",
+            "name":          src.name,
+            "original_path": str(src),
+            "rel_path":      src.name,
+            "size":          stat.st_size,
+            "mtime":         stat.st_mtime,
+            "xxhash":        _hash_file(src, 65536),
+        }
+
+    db = ManifestDB(tmp_path / "test.db")
+    try:
+        syncer = LocalSyncer(config=cfg, manifest=db)
+        old_ts = (datetime.now(timezone.utc) - timedelta(days=3000)).isoformat()
+        new_ts = (datetime.now(timezone.utc) - timedelta(days=2900)).isoformat()
+
+        run_1 = db.create_run()
+        m1 = meta()
+        bp1 = syncer.copy_file(m1, run_1)
+        db.record_file(run_1, m1, bp1)
+        db.finalize_run(run_1, {
+            "started_at": old_ts, "finished_at": old_ts, "status": "success",
+            "files_transferred": 1, "files_skipped": 0, "files_failed": 0,
+            "bytes_transferred": m1["size"], "errors": [],
+        })
+
+        src.write_bytes(b"version 2")
+        run_2 = db.create_run()
+        m2 = meta()
+        bp2 = syncer.copy_file(m2, run_2)
+        db.record_file(run_2, m2, bp2)
+        db.finalize_run(run_2, {
+            "started_at": new_ts, "finished_at": new_ts, "status": "success",
+            "files_transferred": 1, "files_skipped": 0, "files_failed": 0,
+            "bytes_transferred": m2["size"], "errors": [],
+        })
+
+        assert bp1 != bp2, "Each change must get its own stored copy"
+        assert (tmp_path / "ssd" / "Accounts" / f"run_{run_1}" / "invoice.xlsx").exists()
+        assert Path(bp1).read_bytes() == b"version 1"
+        assert Path(bp2).read_bytes() == b"version 2"
+
+        result = syncer.prune_old_backups(daily_days=365, weekly_days=2555, guard_days=7)
+
+        assert result["removed"] == 1
+        assert not Path(bp1).exists()
+        assert Path(bp2).exists(), "The current copy must stay after prune"
+    finally:
+        db.close()

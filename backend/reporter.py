@@ -28,67 +28,75 @@ logger = logging.getLogger("reporter")
 
 REPORT_DIR = Path(__file__).parent / "reports"
 
-# Tokens mirror src/styles.css (day register): tinted paper, ink, hairline rules, stamp red.
+# Print-first report: white page, Archivo type, hairline rules, stamp red accent.
 _HEALTH_REPORT_CSS = """
 *{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-@page{size:A4;margin:13mm 14mm}
-html,body{margin:0;padding:0;background:#e7e9e3}
-body{font-family:"Archivo","Segoe UI",system-ui,sans-serif;font-size:11.5px;line-height:1.5;color:#16201c;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+@page{size:A4;margin:15mm 15mm 14mm}
+html,body{margin:0;padding:0;background:#ffffff}
+body{font-family:"Archivo","Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.5;color:#16201c;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .mono{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
-.masthead{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding-bottom:11px;border-bottom:1px solid #b9bfb3}
-.brand{display:flex;align-items:center;gap:9px;min-width:0}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:10px;border-bottom:1px solid #16201c}
+.brand{display:flex;align-items:center;gap:8px}
 .mark{color:#16201c;flex-shrink:0}
-.brand-name{font-size:19px;font-weight:600;letter-spacing:-0.015em;line-height:1.15;color:#16201c}
-.doc{text-align:right;flex-shrink:0}
-.doc-top{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.doc-kind{font-size:10px;font-weight:600;letter-spacing:0.11em;text-transform:uppercase;color:#9b2d26}
-.doc-meta{margin-top:3px;font-size:10px;color:#6b776f;line-height:1.5}
-.register{display:flex;margin-top:13px;border-top:1px solid #b9bfb3;border-bottom:1px solid #d5d9cf}
-.reg{flex:1;min-width:0;padding:10px 12px 11px;border-left:1px solid #d5d9cf}
-.reg:first-child{padding-left:0;border-left:0}
-.reg:last-child{padding-right:0}
-.reg-label{display:flex;align-items:center;gap:5px;margin-bottom:5px;font-size:10.5px;font-weight:500;color:#6b776f}
-.reg-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
-.reg-value{font-size:20px;font-weight:600;letter-spacing:-0.02em;line-height:1.1;color:#16201c}
-.reg-value.small{font-size:12.5px;font-weight:500;letter-spacing:0;line-height:1.4;white-space:nowrap}
-.reg-sub{margin-top:4px;font-size:10px;color:#6b776f}
-.cards{display:flex;gap:12px;align-items:stretch;margin-top:13px}
-.card{flex:1;min-width:0;break-inside:avoid;background:#f9faf6;border:1px solid #d5d9cf;border-radius:3px;padding:12px 15px 4px}
-.card-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding-bottom:8px;border-bottom:1px solid #d5d9cf}
-.card-title{font-size:12.5px;font-weight:600;letter-spacing:-0.005em;color:#16201c}
-.card-note{font-size:10px;color:#6b776f}
-.fact{display:flex;align-items:baseline;justify-content:space-between;gap:14px;padding:8px 0;border-bottom:1px solid #d5d9cf}
+.brand-name{font-size:15px;font-weight:600;letter-spacing:-0.015em;color:#16201c}
+.top-meta{text-align:right;font-size:9.5px;color:#6b776f;line-height:1.65}
+.top-meta .ver{color:#16201c}
+.head{margin-top:22px;break-after:avoid}
+.eyebrow{font-size:9.5px;font-weight:600;letter-spacing:0.14em;text-transform:uppercase;color:#9b2d26}
+h1{margin:5px 0 0;font-size:29px;font-weight:600;letter-spacing:-0.025em;line-height:1.1;color:#16201c}
+.status-line{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;margin-top:11px;font-size:11.5px;color:#54615b}
+.status-dot{width:7px;height:7px;border-radius:50%;flex-shrink:0;align-self:center}
+.status-verdict{font-size:10px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase}
+.summary{display:flex;margin-top:22px;border-top:1px solid #16201c;border-bottom:1px solid #dedfd8;break-inside:avoid}
+.sum-item{flex:1;min-width:0;padding:12px 16px 13px;border-left:1px solid #e6e7e0}
+.sum-item:first-child{padding-left:0;border-left:0}
+.sum-item:last-child{padding-right:0}
+.sum-label{display:flex;align-items:center;gap:5px;margin-bottom:6px;font-size:9px;font-weight:500;letter-spacing:0.07em;text-transform:uppercase;color:#6b776f}
+.sum-dot{width:5px;height:5px;border-radius:50%;flex-shrink:0}
+.sum-value{font-size:25px;font-weight:600;letter-spacing:-0.03em;line-height:1.05;color:#16201c}
+.sum-value.small{font-size:14px;font-weight:600;letter-spacing:-0.01em;line-height:1.35;white-space:nowrap}
+.sum-sub{margin-top:4px;font-size:9px;color:#7a857e;white-space:nowrap}
+.columns{display:flex;gap:32px;margin-top:24px}
+.panel{flex:1;min-width:0;break-inside:avoid}
+.section-label{display:flex;align-items:baseline;gap:7px;padding-bottom:6px;border-bottom:1px solid #16201c;font-size:9.5px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#16201c}
+.section-label .idx{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-weight:500;letter-spacing:0.02em;color:#9b2d26}
+.section-label .note{margin-left:auto;font-size:9.5px;font-weight:400;letter-spacing:0.01em;text-transform:none;color:#7a857e}
+.fact{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding:8px 0;border-bottom:1px solid #e8e8e1}
 .fact:last-child{border-bottom:0}
-.fact-label{flex-shrink:0;font-size:11px;color:#6b776f}
+.fact-label{flex-shrink:0;font-size:10.5px;color:#6b776f}
 .fact-body{min-width:0;text-align:right}
-.fact-value{font-size:11.5px;font-weight:500;color:#16201c;overflow-wrap:anywhere}
+.fact-value{font-size:11px;font-weight:500;color:#16201c;overflow-wrap:anywhere}
 .fact-value.muted{color:#949e96;font-weight:400}
-.fact-sub{margin-top:1px;font-size:9.5px;color:#6b776f}
-.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;border:1px solid transparent;border-radius:2px;font-size:9.5px;font-weight:600;line-height:1.45;white-space:nowrap;vertical-align:middle}
-.pill-dot{width:5px;height:5px;border-radius:50%;background:currentColor;flex-shrink:0}
-.pill-success{background:rgba(34,104,74,.10);border-color:rgba(34,104,74,.30);color:#22684a}
-.pill-partial{background:rgba(138,90,18,.10);border-color:rgba(138,90,18,.30);color:#8a5a12}
-.pill-failed{background:rgba(160,44,37,.10);border-color:rgba(160,44,37,.30);color:#a02c25}
-.pill-neutral{background:#eff1ea;border-color:#d5d9cf;color:#6b776f}
-.history{break-inside:auto;margin-top:13px;background:#f9faf6;border:1px solid #d5d9cf;border-radius:3px;padding:12px 15px 6px}
-.history .card-head{margin-bottom:2px;break-after:avoid}
-table{width:100%;border-collapse:collapse;font-size:11px}
+.fact-sub{margin-top:2px;font-size:9px;color:#7a857e}
+.dot-status{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600}
+.dot-status .sdot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}
+.history{margin-top:26px;break-inside:auto}
+.history .section-label{break-after:avoid}
+table{width:100%;border-collapse:collapse;font-size:10.5px}
 thead{display:table-header-group}
 tr{break-inside:avoid}
-th{padding:7px 8px 6px;border-bottom:1px solid #b9bfb3;text-align:left;font-size:10px;font-weight:500;color:#6b776f;white-space:nowrap}
+th{padding:8px 8px 7px;border-bottom:1px solid #16201c;text-align:left;font-size:9px;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#6b776f;white-space:nowrap}
 th.num,td.num{text-align:right}
 th:first-child,td:first-child{padding-left:0}
 th:last-child,td:last-child{padding-right:0}
-td{padding:6px 8px;border-bottom:1px solid #d5d9cf;color:#54615b;vertical-align:middle}
-tbody tr:last-child td{border-bottom:0}
+td{padding:8px 8px;border-bottom:1px solid #e8e8e1;color:#54615b;vertical-align:middle}
+tbody tr:nth-child(even) td{background:#fafaf6}
+tbody tr:last-child td{border-bottom:1px solid #dedfd8}
 td.id,td.date,td.num{font-family:"IBM Plex Mono",ui-monospace,Consolas,monospace;font-size:10px;white-space:nowrap}
-td.id{color:#6b776f}
+td.id{color:#7a857e}
 td.date{color:#54615b}
 td.num{color:#16201c}
-td.err-zero{color:#949e96}
-td.err-bad{color:#a02c25;font-weight:500}
-td.empty{padding:20px 0;text-align:center;color:#6b776f}
-.footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:13px;padding-top:8px;border-top:1px solid #b9bfb3;font-size:9.5px;color:#6b776f}
+td.err-zero{color:#a3ada6}
+td.err-bad{color:#a02c25;font-weight:600}
+td.empty{padding:24px 0;text-align:center;color:#7a857e;background:none!important}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:9.5px;font-weight:600;letter-spacing:0.04em;white-space:nowrap}
+.status .sdot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}
+.st-success{color:#22684a}
+.st-partial{color:#8a5a12}
+.st-failed{color:#a02c25}
+.st-info{color:#1f5570}
+.st-neutral{color:#7a857e}
+.foot{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:20px;padding-top:8px;border-top:1px solid #dedfd8;font-size:9px;color:#7a857e}
 """
 
 _FONT_DIR = Path(__file__).parent / "assets" / "fonts"
@@ -564,14 +572,19 @@ def _fmt_report_time(iso: Optional[str]) -> str:
     return iso[:16].replace("T", " ")
 
 
-def _status_pill(status: str) -> str:
-    tone = {
-        "success": "pill-success",
-        "partial": "pill-partial",
-        "failed":  "pill-failed",
-    }.get(status, "pill-neutral")
+_STATUS_TONES = {
+    "success":   "st-success",
+    "partial":   "st-partial",
+    "failed":    "st-failed",
+    "running":   "st-info",
+    "cancelled": "st-neutral",
+}
+
+
+def _status_chip(status: str) -> str:
+    tone = _STATUS_TONES.get(status, "st-neutral")
     return (
-        f'<span class="pill {tone}"><span class="pill-dot"></span>'
+        f'<span class="status {tone}"><span class="sdot"></span>'
         f'{_html.escape(status.upper())}</span>'
     )
 
@@ -588,7 +601,7 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
         "<tr>"
         f'<td class="id">#{esc(str(r.get("id", "")))}</td>'
         f'<td class="date">{esc(str(r.get("started_at", ""))[:10])}</td>'
-        f'<td>{_status_pill(str(r.get("status", "unknown")))}</td>'
+        f'<td>{_status_chip(str(r.get("status", "unknown")))}</td>'
         f'<td class="num">{esc(str(r.get("files_transferred", 0)))}</td>'
         f'<td class="num">{esc(str(r.get("bytes_human", "—")))}</td>'
         f'<td class="num">{esc(str(r.get("duration_human", "—")))}</td>'
@@ -603,8 +616,8 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     if isinstance(verify, dict):
         verify_bad = bool(verify.get("failed") or verify.get("missing"))
         verify_html = (
-            f'<div class="fact-body"><div class="fact-value mono" '
-            f'style="color:{"#a02c25" if verify_bad else "#22684a"}">'
+            f'<div class="fact-body"><div class="fact-value" '
+            f'style="color:{"#a02c25" if verify_bad else "#22684a"};font-weight:600">'
             f"{esc(str(verify.get('verified', 0)))} OK · "
             f"{esc(str(verify.get('failed', 0)))} corrupt · "
             f"{esc(str(verify.get('missing', 0)))} missing</div>"
@@ -625,25 +638,55 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     encryption = str(meta.get("encryption", ""))
     enc_on = encryption.lower() == "enabled"
     encrypt_html = (
-        '<div class="fact-body"><span class="pill '
-        f'{"pill-success" if enc_on else "pill-neutral"}">'
-        f'<span class="pill-dot"></span>{esc(encryption or "Unknown")}</span></div>'
+        '<div class="fact-body"><span class="dot-status" '
+        f'style="color:{"#22684a" if enc_on else "#7a857e"}">'
+        f'<span class="sdot"></span>{esc(encryption or "Unknown")}</span></div>'
     )
 
-    latest_status = str(runs[0].get("status", "")) if runs else ""
+    latest = runs[0] if runs else None
+    latest_status = str(latest.get("status", "")) if latest else ""
+    latest_id = str(latest.get("id", "")) if latest else ""
     if not runs:
-        verdict, verdict_tone = "NO HISTORY", "pill-neutral"
-    elif latest_status == "failed" or verify_bad:
-        verdict, verdict_tone = "ATTENTION", "pill-failed"
+        verdict, verdict_colour = "NO HISTORY", "#7a857e"
+        summary_line = "No backup runs recorded yet."
+    elif verify_bad and latest_status == "success":
+        verdict, verdict_colour = "ATTENTION", "#a02c25"
+        summary_line = (
+            "Latest backup succeeded, but the last verification found "
+            "corrupt or missing files."
+        )
+    elif verify_bad:
+        verdict, verdict_colour = "ATTENTION", "#a02c25"
+        summary_line = (
+            f"Latest run #{esc(latest_id)} is {esc(latest_status or 'unknown')}. "
+            "The last verification found corrupt or missing files."
+        )
+    elif latest_status == "success":
+        verdict, verdict_colour = "HEALTHY", "#22684a"
+        summary_line = f"Latest run #{esc(latest_id)} succeeded."
+        if isinstance(verify, dict):
+            summary_line += (
+                " Last verification passed on "
+                f"{esc(_fmt_report_time(verify.get('ran_at')))} UTC."
+            )
     elif latest_status == "partial":
-        verdict, verdict_tone = "PARTIAL", "pill-partial"
+        verdict, verdict_colour = "PARTIAL", "#8a5a12"
+        summary_line = f"Latest run #{esc(latest_id)} finished with some failed files."
+    elif latest_status == "cancelled":
+        verdict, verdict_colour = "ATTENTION", "#a02c25"
+        summary_line = f"Latest run #{esc(latest_id)} was cancelled."
+    elif latest_status == "running":
+        verdict, verdict_colour = "RUNNING", "#1f5570"
+        summary_line = f"Run #{esc(latest_id)} is still running."
     else:
-        verdict, verdict_tone = "HEALTHY", "pill-success"
+        verdict, verdict_colour = "ATTENTION", "#a02c25"
+        summary_line = (
+            f"Latest run #{esc(latest_id)} did not complete "
+            f"({esc(latest_status or 'unknown')})."
+        )
 
     success_rate = f"{round(ok / len(runs) * 100)}% success rate" if runs else "No runs yet"
-    last_ok_text = (
-        f"Run #{esc(str(last_ok.get('id', '')))}" if last_ok else "Never"
-    )
+    last_ok_text = f"Run #{esc(str(last_ok.get('id', '')))}" if last_ok else "Never"
     last_ok_sub = (
         f"{esc(_fmt_report_time(last_ok.get('started_at')))} UTC"
         if last_ok else "No successful run yet"
@@ -651,6 +694,7 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     generated = esc(str(meta.get("generated", "")))
     version   = esc(str(meta.get("version", "")))
     version_note = f" · v{version}" if version else ""
+    history_note = f"Last {len(runs)} runs" if runs else "No runs"
 
     def fact(label: str, body_html: str) -> str:
         return (
@@ -659,7 +703,7 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
         )
 
     logo = (
-        '<svg class="mark" width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">'
+        '<svg class="mark" width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">'
         '<path fill="currentColor" fill-rule="evenodd" '
         'd="M6 24.5V14a10 10 0 0 1 20 0v10.5Q23.5 20.4 21 24.5Q18.5 20.4 16 24.5'
         'Q13.5 20.4 11 24.5Q8.5 20.4 6 24.5Z M12.4 11.7a1.6 1.6 0 1 0 0 3.2 '
@@ -667,47 +711,49 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     )
 
     body = (
-        '<header class="masthead">'
-        '<div class="brand">'
-        f'{logo}'
-        '<div class="brand-name">GhostBackup</div>'
-        '</div>'
-        '<div class="doc">'
-        '<div class="doc-top"><span class="doc-kind">Health Report</span>'
-        f'<span class="pill {verdict_tone}"><span class="pill-dot"></span>{verdict}</span></div>'
-        f'<div class="doc-meta mono">Generated {generated}</div>'
-        f'<div class="doc-meta mono">Version {version or "—"}</div>'
-        '</div>'
+        '<header class="top">'
+        f'<div class="brand">{logo}<span class="brand-name">GhostBackup</span></div>'
+        f'<div class="top-meta mono">Generated {generated}<br>'
+        f'Version <span class="ver">{version or "—"}</span></div>'
         '</header>'
-        '<section class="register">'
-        '<div class="reg"><div class="reg-label">Total runs</div>'
-        f'<div class="reg-value">{len(runs)}</div>'
-        '<div class="reg-sub">In this report</div></div>'
-        '<div class="reg"><div class="reg-label">'
-        '<span class="reg-dot" style="background:#22684a"></span>Success</div>'
-        f'<div class="reg-value">{ok}</div>'
-        f'<div class="reg-sub">{esc(success_rate)}</div></div>'
-        '<div class="reg"><div class="reg-label">'
-        '<span class="reg-dot" style="background:#8a5a12"></span>Partial</div>'
-        f'<div class="reg-value">{partial}</div>'
-        '<div class="reg-sub">Files failed or skipped</div></div>'
-        '<div class="reg"><div class="reg-label">'
-        '<span class="reg-dot" style="background:#a02c25"></span>Failed</div>'
-        f'<div class="reg-value">{failed}</div>'
-        '<div class="reg-sub">Run did not complete</div></div>'
-        '<div class="reg"><div class="reg-label">Last successful backup</div>'
-        f'<div class="reg-value small mono">{last_ok_text}</div>'
-        f'<div class="reg-sub">{last_ok_sub}</div></div>'
+        '<div class="head">'
+        '<div class="eyebrow">Backup status</div>'
+        '<h1>Health Report</h1>'
+        '<div class="status-line">'
+        f'<span class="status-dot" style="background:{verdict_colour}"></span>'
+        f'<span class="status-verdict" style="color:{verdict_colour}">{verdict}</span>'
+        f'<span>{summary_line}</span>'
+        '</div>'
+        '</div>'
+        '<section class="summary">'
+        '<div class="sum-item"><div class="sum-label">Total runs</div>'
+        f'<div class="sum-value">{len(runs)}</div>'
+        '<div class="sum-sub">In this report</div></div>'
+        '<div class="sum-item"><div class="sum-label">'
+        '<span class="sum-dot" style="background:#22684a"></span>Success</div>'
+        f'<div class="sum-value">{ok}</div>'
+        f'<div class="sum-sub">{esc(success_rate)}</div></div>'
+        '<div class="sum-item"><div class="sum-label">'
+        '<span class="sum-dot" style="background:#8a5a12"></span>Partial</div>'
+        f'<div class="sum-value">{partial}</div>'
+        '<div class="sum-sub">Files failed or skipped</div></div>'
+        '<div class="sum-item"><div class="sum-label">'
+        '<span class="sum-dot" style="background:#a02c25"></span>Failed</div>'
+        f'<div class="sum-value">{failed}</div>'
+        '<div class="sum-sub">Run did not complete</div></div>'
+        '<div class="sum-item"><div class="sum-label">Last good backup</div>'
+        f'<div class="sum-value small">{last_ok_text}</div>'
+        f'<div class="sum-sub mono">{last_ok_sub}</div></div>'
         '</section>'
-        '<div class="cards">'
-        '<section class="card">'
-        '<div class="card-head"><div class="card-title">Backup configuration</div></div>'
+        '<div class="columns">'
+        '<section class="panel">'
+        '<div class="section-label"><span class="idx">01</span>Backup configuration</div>'
         + fact("Schedule", f'<div class="fact-body"><div class="fact-value">{esc(str(meta.get("schedule", "")))}</div></div>')
         + fact("Primary SSD", f'<div class="fact-body"><div class="fact-value mono">{esc(str(meta.get("ssd_path", "")))}</div></div>')
         + fact("Mirror SSD", f'<div class="fact-body"><div class="fact-value mono">{esc(str(meta.get("secondary_ssd_path", "")))}</div></div>')
         + '</section>'
-        '<section class="card">'
-        '<div class="card-head"><div class="card-title">Protection status</div></div>'
+        '<section class="panel">'
+        '<div class="section-label"><span class="idx">02</span>Protection status</div>'
         + fact("Encryption", encrypt_html)
         + fact("Retention", f'<div class="fact-body"><div class="fact-value">{esc(str(meta.get("retention", "")))}</div></div>')
         + fact("Last verification", verify_html)
@@ -715,14 +761,14 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
         + '</section>'
         '</div>'
         '<section class="history">'
-        '<div class="card-head"><div class="card-title">Run history</div>'
-        f'<div class="card-note">Last {len(runs)} runs</div></div>'
+        '<div class="section-label"><span class="idx">03</span>Run history'
+        f'<span class="note">{history_note}</span></div>'
         '<table><thead><tr>'
         '<th>#</th><th>Date</th><th>Status</th><th class="num">Files</th>'
         '<th class="num">Data</th><th class="num">Duration</th><th class="num">Errors</th>'
         f'</tr></thead><tbody>{rows}</tbody></table>'
         '</section>'
-        '<div class="footer">'
+        '<div class="foot">'
         '<span>GhostBackup · Health Report</span>'
         f'<span class="mono">{generated}{version_note}</span>'
         '</div>'

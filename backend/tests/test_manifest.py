@@ -163,6 +163,37 @@ def test_get_latest_backed_up_files_for_source(db):
     assert rows[0]["xxhash"] == "hashxyz"
 
 
+def test_get_latest_backed_up_files_returns_only_the_newest_version(db):
+    run_1 = db.create_run()
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "report.xlsx",
+        "original_path": "/data/report.xlsx", "size": 200,
+        "mtime": 0.0, "xxhash": "oldhash",
+    }, "/backup/Accounts/run_1/report.xlsx")
+    db.finalize_run(run_1, {
+        "started_at": "2026-01-01T08:00:00", "finished_at": "2026-01-01T08:01:00",
+        "status": "success", "files_transferred": 1, "files_skipped": 0,
+        "files_failed": 0, "bytes_transferred": 200, "errors": [],
+    })
+
+    run_2 = db.create_run()
+    db.record_file(run_2, {
+        "source_label": "Accounts", "name": "report.xlsx",
+        "original_path": "/data/report.xlsx", "size": 210,
+        "mtime": 0.0, "xxhash": "newhash",
+    }, "/backup/Accounts/run_2/report.xlsx")
+    db.finalize_run(run_2, {
+        "started_at": "2026-01-02T08:00:00", "finished_at": "2026-01-02T08:01:00",
+        "status": "success", "files_transferred": 1, "files_skipped": 0,
+        "files_failed": 0, "bytes_transferred": 210, "errors": [],
+    })
+
+    rows = db.get_latest_backed_up_files_for_source("Accounts")
+    assert len(rows) == 1
+    assert rows[0]["xxhash"] == "newhash"
+    assert rows[0]["backup_path"] == "/backup/Accounts/run_2/report.xlsx"
+
+
 # ── Hash cache ────────────────────────────────────────────────────────────────
 
 def test_get_file_hash_missing_returns_none(db):
@@ -204,26 +235,47 @@ def test_clear_all_file_hashes(db):
 
 # ── Pruning ───────────────────────────────────────────────────────────────────
 
-def test_get_backup_files_for_prune_excludes_recent(db):
+def _record_run(db, started_at, backup_path, original_path="/data/old.xlsx", name="old.xlsx"):
     run_id = db.create_run()
     db.record_file(run_id, {
-        "source_label": "Accounts", "name": "old.xlsx",
-        "original_path": "/data/old.xlsx", "size": 50,
+        "source_label": "Accounts", "name": name,
+        "original_path": original_path, "size": 50,
         "mtime": 0.0, "xxhash": "hh",
-    }, "/backup/Accounts/old.xlsx")
+    }, backup_path)
     db.finalize_run(run_id, {
-        "started_at": "2020-01-01T08:00:00", "finished_at": "2020-01-01T08:01:00",
+        "started_at": started_at, "finished_at": started_at,
         "status": "success", "files_transferred": 1, "files_skipped": 0,
         "files_failed": 0, "bytes_transferred": 50, "errors": [],
     })
+    return run_id
 
-    # Cutoff in the future — should include the run
+
+def test_get_backup_files_for_prune_excludes_recent(db):
+    _record_run(db, "2020-01-01T08:00:00", "/backup/Accounts/run_1/old.xlsx")
+    _record_run(db, "2020-02-01T08:00:00", "/backup/Accounts/run_2/old.xlsx")
+
+    # Cutoff in the future — the old copy is superseded, so include it
     rows = db.get_backup_files_for_prune("Accounts", "2030-01-01T00:00:00")
     assert len(rows) == 1
+    assert rows[0]["backup_path"] == "/backup/Accounts/run_1/old.xlsx"
 
-    # Cutoff before the run — should not include it
+    # Cutoff before the runs — should not include anything
     rows = db.get_backup_files_for_prune("Accounts", "2019-01-01T00:00:00")
     assert len(rows) == 0
+
+
+def test_prune_query_keeps_the_latest_copy_of_each_file(db):
+    _record_run(db, "2020-01-01T08:00:00", "/backup/Accounts/run_1/only.xlsx",
+                original_path="/data/only.xlsx", name="only.xlsx")
+    rows = db.get_backup_files_for_prune("Accounts", "2030-01-01T00:00:00")
+    assert rows == [], "The only copy of a file must never be offered for pruning"
+
+
+def test_prune_query_skips_a_path_still_shared_with_a_newer_run(db):
+    _record_run(db, "2020-01-01T08:00:00", "/backup/Accounts/old.xlsx")
+    _record_run(db, "2020-02-01T08:00:00", "/backup/Accounts/old.xlsx")
+    rows = db.get_backup_files_for_prune("Accounts", "2030-01-01T00:00:00")
+    assert rows == [], "A shared path belongs to the newer run too"
 
 
 def test_mark_run_pruned(db):

@@ -390,6 +390,8 @@ class ManifestDB:
     def get_backup_files_for_prune(
         self, source_label: str, older_than_date: str
     ) -> list[dict]:
+        """Old copies that are safe to delete: a newer copy exists for the same
+        source file, and no other row still points at this stored path."""
         with self._lock:
             rows = self._conn.execute(
                 """SELECT f.backup_path, f.secondary_path, f.size, r.started_at
@@ -397,7 +399,16 @@ class ManifestDB:
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ?
                      AND r.started_at < ?
-                     AND r.pruned = 0
+                     AND EXISTS (
+                         SELECT 1 FROM files nf
+                         WHERE nf.source_label = f.source_label
+                           AND nf.original_path = f.original_path
+                           AND nf.id > f.id
+                     )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM files sf
+                         WHERE sf.id != f.id AND sf.backup_path = f.backup_path
+                     )
                    ORDER BY r.started_at ASC""",
                 (source_label, older_than_date),
             ).fetchall()
@@ -405,9 +416,9 @@ class ManifestDB:
 
     def get_latest_backed_up_files_for_source(self, source_label: str) -> list[dict]:
         """
-        Return the most recent backed-up file record per unique backup path
-        for a given source label. Used by verify_backups to check integrity
-        without accessing the connection directly.
+        Return the most recent backed-up file record per source file for a
+        given source label. Used by verify_backups to check the current copy
+        of each file without accessing the connection directly.
         """
         with self._lock:
             rows = self._conn.execute(
@@ -415,6 +426,14 @@ class ManifestDB:
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ? AND r.status != 'failed'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM files nf
+                         JOIN runs nr ON nr.id = nf.run_id
+                         WHERE nf.source_label = f.source_label
+                           AND nf.original_path = f.original_path
+                           AND nr.status != 'failed'
+                           AND nf.id > f.id
+                     )
                    ORDER BY f.transferred_at DESC""",
                 (source_label,),
             ).fetchall()
