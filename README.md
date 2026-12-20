@@ -47,6 +47,10 @@ A run starts from the schedule in `config.yaml`, or from the file watcher when s
 
 The circuit breaker stops copying a source folder once more than 5 percent of its files have failed, provided at least three have failed. It sends an alert at that point instead of grinding through a broken drive.
 
+The scheduler checks for stale verification every 12 hours. If the last check is more than 7 days old, or no check exists, it verifies the stored backups against their hashes and sends an alert if any file is corrupt or missing. You can also run a check from **Settings → Verify Integrity Now**.
+
+The **Logs** page has a **PDF Report** button. It builds an A4 health report with the backup setup, protection status and the last 30 runs, and saves it to a PDF file through the save dialog.
+
 ## Retention
 
 Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The compliance floor of seven years cannot be lowered in the UI. A guard window of seven days stops pruning from touching recent backups.
@@ -84,7 +88,7 @@ Not covered: there has been no outside security audit, the API has no TLS becaus
 
 ## API
 
-The backend has 33 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs.
+The backend has 34 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs.
 
 <details>
 <summary>Endpoint list</summary>
@@ -107,6 +111,7 @@ The backend has 33 endpoints. Everything except `/health` needs the API key. The
 | Runs | GET | `/runs/{run_id}/logs` |
 | Runs | GET | `/runs/{run_id}/files` |
 | Runs | POST | `/verify` |
+| Reports | GET | `/reports/health` |
 | Restore | POST | `/restore` |
 | Config | GET | `/config` |
 | Config | PATCH | `/config` |
@@ -129,7 +134,7 @@ The backend has 33 endpoints. Everything except `/health` needs the API key. The
 
 ## Restore
 
-The Restore page lists the runs it can restore from. Pick a date, run a dry-run preview, and check the file list before anything is written. The preview marks files that already exist at the destination. Restore writes decrypted files to a folder you choose and never changes the encrypted backups.
+The Restore page lists the runs it can restore from. Pick a date, pick a library, then tick the files you want in the file list, or search by file name. If you tick no files, the whole library is restored. Run a dry-run preview and check the file list before anything is written. The preview marks files that already exist at the destination. Restore writes decrypted files to a folder you choose and never changes the encrypted backups.
 
 Each restored file is checked against the hash recorded at backup time before it is put in place. A file that does not match is left out and listed as a failure. Files already at the destination are skipped unless you turn on Replace existing files.
 
@@ -158,9 +163,9 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (407) | `pytest backend/tests -v` |
-| Frontend tests (270) | `npm run test:frontend` |
-| Electron tests (113) | `npm run test:electron` |
+| Backend tests (440) | `pytest backend/tests -v` |
+| Frontend tests (274) | `npm run test:frontend` |
+| Electron tests (119) | `npm run test:electron` |
 | Coverage | `npm run test:coverage` |
 | Types | `npm run typecheck` |
 | Lint | `npm run lint` |

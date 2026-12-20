@@ -44,7 +44,7 @@ _HEALTH_REPORT_CSS = (
     'color:#6b7280;margin-bottom:4px}'
     '.stat .v{font-size:17px;font-weight:800}'
     '.grid{display:flex;gap:10px}'
-    '.box .value{font-size:11.5px;font-weight:600;word-break:break-all}'
+    '.box .value{font-size:11.5px;font-weight:600;overflow-wrap:anywhere}'
     '.box .sub{font-size:9px;color:#9ca3af;margin-top:2px}'
     'table{width:100%;border-collapse:collapse;border:1px solid #e5e7eb;'
     'border-radius:8px;overflow:hidden}'

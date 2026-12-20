@@ -164,7 +164,7 @@ Keep a printed copy alongside your offsite backup drive.
 - [ ] Encryption key stored in a password manager
 - [ ] Encryption key printed and stored securely (safe/lockbox)
 - [ ] Secondary SSD configured for redundancy
-- [ ] Weekly verification enabled in scheduler
+- [ ] Weekly verification runs automatically (run Verify Integrity Now anytime)
 - [ ] SMTP alerts configured for failure notifications
 - [ ] Monthly restore drill to verify end-to-end recovery
 - [ ] Offsite copy via OneDrive/Dropbox (see OFFSITE.md)

@@ -167,7 +167,8 @@ Applies to both Option A and B:
 1. Open the app — **Settings → Encryption** should show **● Encryption Active**
 2. Go to **Settings → SMTP → Send Test Email** and confirm receipt
 3. On **Backup Config**, click **Run Full Backup Now** and verify files appear on the SSD
-4. Go to **Settings → Verify Integrity Now** after the first run
+4. Verification now runs each week on its own. To check now, go to **Settings → Verify Integrity Now** after the first run
+5. Go to **Logs**, click **PDF Report**, and check that the report saves as a PDF
 
 ---
 
@@ -190,7 +191,8 @@ npm test
 
 ## Monthly Maintenance Checklist
 
-- [ ] Run **Verify Integrity** from Settings — confirm 0 corrupt, 0 missing
+- [ ] Verification runs each week on its own. Run **Verify Integrity** from Settings if you want a check now — confirm 0 corrupt, 0 missing
+- [ ] Save a **PDF Report** from Logs for your records
 - [ ] Check that email alerts are still arriving
 - [ ] Confirm the daily SSD rotation routine is being followed
 - [ ] Review SSD free space — prune old backups from Settings if needed

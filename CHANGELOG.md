@@ -4,6 +4,19 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v3.4.3 — Auto Verify, Partial Restore and PDF Health Report
+
+### Added
+- **Weekly auto verify.** The scheduler checks every 12 hours. If the last verification is more than 7 days old, or no check exists, it verifies the backups and sends an alert if any file is corrupt or missing.
+- **Pick files to restore.** The Restore page now lists every file in the chosen library, with search and checkboxes. Leave all boxes empty to restore the whole library.
+- **PDF health report.** The Logs page has a PDF Report button. The app builds an A4 report with setup details, protection status and the last 30 runs, and saves it to a PDF file through the save dialog.
+
+### Fixed
+- **Health report text wrapping.** Long paths in the report wrap at the edge. Short values such as the retention line no longer break in the middle of a word.
+
+### Tests
+- 440 backend tests (was 433), 274 frontend tests (was 272) and 119 Electron tests.
+
 ## v3.4.2 — Restore Path, Watcher and Drill Fixes
 
 ### Fixed
@@ -39,7 +52,7 @@ All notable changes to GhostBackup are documented here.
 
 ### CI/CD
 - **Release automation**: `build.yml` now auto-generates release notes from commits on tag push.
-- **Release notes workflow** (`release-notes.yml`): appends SHA256 checksum of installer and installation instructions to every published release.
+- **Release notes checksum**: the build workflow adds the installer SHA256 checksum and installation instructions to the release notes.
 
 ### Testing
 - **675+ tests passing** — 407 backend + 260+ frontend + 77 electron.
