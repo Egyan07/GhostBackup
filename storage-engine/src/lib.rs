@@ -13,6 +13,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use sha2::{Digest, Sha256};
 
+mod cloud;
+use cloud::S3Client;
+
 const GEAR_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 const MIN_AVG_SIZE: usize = 4096;
 const MAX_AVG_SIZE: usize = 64 * 1024 * 1024;
@@ -226,6 +229,7 @@ fn decompress_zstd(
 #[pymodule]
 fn ghostbackup_storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FileChunker>()?;
+    m.add_class::<S3Client>()?;
     m.add_function(wrap_pyfunction!(compress_zstd, m)?)?;
     m.add_function(wrap_pyfunction!(decompress_zstd, m)?)?;
     m.add("__version__", "1")?;

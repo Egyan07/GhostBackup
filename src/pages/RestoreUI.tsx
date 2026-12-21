@@ -4,7 +4,7 @@ import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { RunSummary, RestoreResult, RunFile } from "../types";
+import type { RunSummary, RestoreResult, RunFile, CloudStatus } from "../types";
 
 export default function RestoreUI() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -20,6 +20,8 @@ export default function RestoreUI() {
   const [result, setResult] = useState<RestoreResult | null>(null);
   const [error, setError] = useState<Error | string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [source, setSource] = useState<"local" | "cloud">("local");
+  const [cloud, setCloud] = useState<CloudStatus | null>(null);
   const [loadingRun, setLoadingRun] = useState(false);
   const [files, setFiles] = useState<RunFile[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
@@ -28,15 +30,45 @@ export default function RestoreUI() {
 
   useEffect(() => {
     api
-      .getRuns(20)
+      .cloudStatus?.()
+      .then(setCloud)
+      .catch(() => setCloud(null));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setRuns([]);
+    setSel(null);
+    setSelLib(null);
+    setFiles([]);
+    setPicked([]);
+    setFileSearch("");
+    setResult(null);
+    const loader =
+      source === "cloud"
+        ? api.getCloudRuns
+          ? api.getCloudRuns(20)
+          : Promise.reject(new Error("Cloud restore is not available"))
+        : api.getRuns(20);
+    loader
       .then((d) => {
-        const ok = d.filter((r) => r.status !== "failed");
+        if (cancelled) return;
+        const ok = (d || []).filter((r) => r.status !== "failed");
         setRuns(ok);
         if (ok[0]) selectRun(ok[0]);
       })
-      .catch((e) => setError(e as Error))
-      .finally(() => setLoading(false));
-  }, []);
+      .catch((e) => {
+        if (!cancelled) setError(e as Error);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source]);
 
   const selectRun = async (r: RunSummary) => {
     setSelLib(null);
@@ -46,7 +78,12 @@ export default function RestoreUI() {
     setFileSearch("");
     setLoadingRun(true);
     try {
-      const full = await api.getRun(r.id);
+      const full =
+        source === "cloud"
+          ? api.getCloudRun
+            ? await api.getCloudRun(r.id)
+            : r
+          : await api.getRun(r.id);
       setSel(full);
     } catch {
       setSel(r);
@@ -69,8 +106,13 @@ export default function RestoreUI() {
     }
     let cancelled = false;
     setFilesLoading(true);
-    api
-      .getRunFiles(sel.id, selLib)
+    const loader =
+      source === "cloud"
+        ? api.getCloudRunFiles
+          ? api.getCloudRunFiles(sel.id, selLib)
+          : Promise.resolve([] as RunFile[])
+        : api.getRunFiles(sel.id, selLib);
+    loader
       .then((d) => {
         if (!cancelled) setFiles(d || []);
       })
@@ -83,7 +125,7 @@ export default function RestoreUI() {
     return () => {
       cancelled = true;
     };
-  }, [sel, selLib]);
+  }, [sel, selLib, source]);
 
   const togglePicked = (path: string) => {
     setPicked((prev) => (prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]));
@@ -105,7 +147,7 @@ export default function RestoreUI() {
     setResult(null);
     setError(null);
     try {
-      const r = await api.restore({
+      const payload = {
         run_id: sel.id,
         library: selLib,
         destination: original ? "" : dest,
@@ -113,7 +155,15 @@ export default function RestoreUI() {
         overwrite,
         use_original_path: original,
         ...(picked.length ? { paths: picked } : {}),
-      });
+      };
+      const r =
+        source === "cloud"
+          ? api.cloudRestore
+            ? await api.cloudRestore(payload)
+            : (() => {
+                throw new Error("Cloud restore is not available");
+              })()
+          : await api.restore(payload);
       setResult(r);
     } catch (e) {
       setError(e as Error);
@@ -144,12 +194,48 @@ export default function RestoreUI() {
       <section className="card">
         <div className="card-head mb-12">
           <div className="card-title">Choose what to restore</div>
-          <span className="text-xs text-tertiary">
-            {!loading && runs.length > 0
-              ? `${runs.length} backups available`
-              : "No backup selected"}
-          </span>
+          <div className="flex items-center gap-8">
+            <button
+              type="button"
+              className={`btn btn-sm ${source === "local" ? "btn-primary" : "btn-secondary"}`}
+              aria-pressed={source === "local"}
+              onClick={() => setSource("local")}
+            >
+              Local SSD
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${source === "cloud" ? "btn-primary" : "btn-secondary"}`}
+              aria-label="Cloud restore"
+              aria-pressed={source === "cloud"}
+              disabled={!cloud?.available}
+              title={
+                cloud?.available
+                  ? "Restore from offsite cloud backup"
+                  : cloud?.reason || "Cloud restore is not configured"
+              }
+              onClick={() => setSource("cloud")}
+            >
+              Cloud
+            </button>
+            <span className="text-xs text-tertiary">
+              {!loading && runs.length > 0
+                ? `${runs.length} backups available`
+                : "No backup selected"}
+            </span>
+          </div>
         </div>
+        {source === "cloud" && (
+          <div className="alert alert-warn mb-12">
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <span>
+              Cloud source selected. Files download directly from offsite storage and are decrypted
+              on this PC before they are written to the destination.
+            </span>
+          </div>
+        )}
         <div className="split">
           <div>
             <div className="split-title">Backup date</div>
@@ -158,7 +244,9 @@ export default function RestoreUI() {
             ) : runs.length === 0 ? (
               <div className="empty">
                 <div className="empty-icon">No backups to restore</div>
-                No successful backups yet
+                {source === "cloud"
+                  ? "No successful cloud backups yet"
+                  : "No successful backups yet"}
               </div>
             ) : (
               <div className="scroll-panel">

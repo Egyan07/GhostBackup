@@ -3,7 +3,12 @@ import api from "../api-client";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { BackupConfig as BackupConfigType, SsdStorage, VssStatus } from "../types";
+import type {
+  BackupConfig as BackupConfigType,
+  CloudStatus,
+  SsdStorage,
+  VssStatus,
+} from "../types";
 
 function SsdDriveStatus({ path }: { path?: string }) {
   const [status, setStatus] = useState<SsdStorage | null>(null);
@@ -79,6 +84,11 @@ export default function BackupConfig() {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [vss, setVss] = useState<VssStatus | null>(null);
+  const [cloud, setCloud] = useState<CloudStatus | null>(null);
+  const [cloudSecret, setCloudSecret] = useState("");
+  const [cloudSaving, setCloudSaving] = useState(false);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudMessage, setCloudMessage] = useState<string | null>(null);
   const [newEx, setNewEx] = useState("");
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolder, setNewFolder] = useState({ label: "", path: "", enabled: true });
@@ -98,7 +108,24 @@ export default function BackupConfig() {
       .vssStatus?.()
       .then(setVss)
       .catch(() => setVss(null));
+    api
+      .cloudStatus?.()
+      .then(setCloud)
+      .catch(() => setCloud(null));
   }, []);
+
+  useEffect(() => {
+    if (!cloud?.syncing) return;
+    const id = setInterval(() => {
+      api
+        .cloudStatus?.()
+        .then((s) => {
+          if (s) setCloud(s);
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => clearInterval(id);
+  }, [cloud?.syncing]);
 
   if (loading) return <LoadingState />;
   if (!cfg) return <ErrBanner error={error} />;
@@ -126,6 +153,83 @@ export default function BackupConfig() {
       setError(e as Error);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const cloudPayload = () => {
+    const c = cfg.cloud || {};
+    return {
+      enabled: c.enabled ?? false,
+      endpoint: c.endpoint || "",
+      region: c.region || "auto",
+      bucket: c.bucket || "",
+      prefix: c.prefix || "ghostbackup",
+      access_key_id: c.access_key_id || "",
+      path_style: c.path_style ?? true,
+      allow_http: c.allow_http ?? false,
+      sync_after_backup: c.sync_after_backup ?? true,
+      ...(cloudSecret.trim() ? { secret_access_key: cloudSecret.trim() } : {}),
+    };
+  };
+
+  const saveCloud = async (showMessage = true) => {
+    setCloudSaving(true);
+    setError(null);
+    setCloudMessage(null);
+    try {
+      if (!api.updateCloud) throw new Error("Cloud settings are not available");
+      const res = await api.updateCloud(cloudPayload());
+      setCloud(res.cloud);
+      setCloudSecret("");
+      if (showMessage) setCloudMessage(res.message || "Cloud settings saved");
+      return true;
+    } catch (e) {
+      setError(e as Error);
+      return false;
+    } finally {
+      setCloudSaving(false);
+    }
+  };
+
+  const testCloudConnection = async () => {
+    setCloudBusy(true);
+    setError(null);
+    setCloudMessage(null);
+    try {
+      if (!api.updateCloud || !api.testCloud) {
+        throw new Error("Cloud settings are not available");
+      }
+      const saved = await api.updateCloud(cloudPayload());
+      setCloud(saved.cloud);
+      setCloudSecret("");
+      const res = await api.testCloud();
+      setCloudMessage(res.message || "Cloud connection OK");
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const syncCloudNow = async () => {
+    setCloudBusy(true);
+    setError(null);
+    setCloudMessage(null);
+    try {
+      if (!api.updateCloud || !api.syncCloud) {
+        throw new Error("Cloud sync is not available");
+      }
+      const saved = await api.updateCloud(cloudPayload());
+      setCloud(saved.cloud);
+      setCloudSecret("");
+      const res = await api.syncCloud();
+      setCloudMessage(res.message || "Cloud sync started");
+      const status = await api.cloudStatus?.();
+      if (status) setCloud(status);
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setCloudBusy(false);
     }
   };
 
@@ -225,6 +329,23 @@ export default function BackupConfig() {
     );
 
   const sources = cfg.sources || cfg.sites || [];
+  const cloudEnabled = cfg.cloud?.enabled ?? false;
+  const cloudSummary = (() => {
+    if (!cloud) return "Cloud status is not available.";
+    if (cloud.syncing) return "Syncing…";
+    if (cloud.last_error) return `Last sync failed: ${cloud.last_error}`;
+    if (cloud.last_sync) {
+      const r = cloud.last_result;
+      const when = cloud.last_sync.slice(0, 19).replace("T", " ");
+      const counts = r
+        ? ` · ${r.uploaded_files} files, ${r.uploaded_chunks} chunks uploaded, ${r.deleted} removed`
+        : "";
+      return `Last synced ${when}${counts}`;
+    }
+    if (!cloud.enabled) return "Offsite sync is off.";
+    if (!cloud.available) return "Not ready to sync.";
+    return "Ready to sync.";
+  })();
 
   return (
     <div>
@@ -412,6 +533,187 @@ export default function BackupConfig() {
               Open files are copied from the snapshot. Locked-file retry stays on as a fallback.
             </div>
           )}
+        </div>
+      </div>
+
+      <div className="card mb-16">
+        <div className="card-head mb-12">
+          <div className="card-title">
+            Offsite cloud backup <span className="text-xs text-tertiary">S3-compatible</span>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => saveCloud()}
+            disabled={cloudSaving || cloudBusy}
+          >
+            {cloudSaving ? "Saving…" : "Save cloud"}
+          </button>
+        </div>
+        <div className="text-sm text-secondary mb-12">
+          Copies encrypted chunks and backup files to S3-compatible storage (Backblaze B2,
+          Cloudflare R2, Wasabi, AWS S3, MinIO). Backup encryption must be on.
+        </div>
+        {cloudMessage && <div className="alert alert-ok mb-12">{cloudMessage}</div>}
+        <div className="flex items-center gap-12 mb-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Sync backups to cloud"
+              checked={cloudEnabled}
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, enabled: e.target.checked } } : c))
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Sync backups to cloud</div>
+            <div className="text-xs text-tertiary">
+              Copies new encrypted chunks and files to offsite storage. Old cloud objects are
+              removed when local backups are pruned.
+            </div>
+          </div>
+        </div>
+        <div className="grid-2" style={{ gap: 12 }}>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-endpoint">
+              Endpoint URL
+            </label>
+            <input
+              id="cloud-endpoint"
+              className="fi mono"
+              value={cfg.cloud?.endpoint || ""}
+              placeholder="https://s3.eu-central-003.backblazeb2.com"
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, endpoint: e.target.value } } : c))
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-region">
+              Region
+            </label>
+            <input
+              id="cloud-region"
+              className="fi mono"
+              value={cfg.cloud?.region || "auto"}
+              placeholder="auto"
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, region: e.target.value } } : c))
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-bucket">
+              Bucket
+            </label>
+            <input
+              id="cloud-bucket"
+              className="fi mono"
+              value={cfg.cloud?.bucket || ""}
+              placeholder="firm-ghostbackup"
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, bucket: e.target.value } } : c))
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-prefix">
+              Prefix
+            </label>
+            <input
+              id="cloud-prefix"
+              className="fi mono"
+              value={cfg.cloud?.prefix || "ghostbackup"}
+              placeholder="ghostbackup"
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, prefix: e.target.value } } : c))
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-access-key">
+              Access key ID
+            </label>
+            <input
+              id="cloud-access-key"
+              className="fi mono"
+              value={cfg.cloud?.access_key_id || ""}
+              placeholder="Access key ID"
+              autoComplete="off"
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, cloud: { ...c.cloud, access_key_id: e.target.value } } : c
+                )
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-secret">
+              Secret access key
+            </label>
+            <input
+              id="cloud-secret"
+              className="fi mono"
+              type="password"
+              value={cloudSecret}
+              placeholder={
+                cloud?.has_secret ? "Saved — enter a new key to replace" : "Secret access key"
+              }
+              autoComplete="new-password"
+              onChange={(e) => setCloudSecret(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="flex items-center gap-12 mt-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Sync after each backup"
+              checked={cfg.cloud?.sync_after_backup ?? true}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, cloud: { ...c.cloud, sync_after_backup: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Sync after each backup</div>
+            <div className="text-xs text-tertiary">
+              Uploads new data right after a successful backup. You can also press Sync now.
+            </div>
+          </div>
+        </div>
+        {cloud && cloudEnabled && !cloud.available && (
+          <div className="alert alert-warn mt-12">
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <span>{cloud.reason || "Cloud sync is not ready."}</span>
+          </div>
+        )}
+        <div className="text-xs text-tertiary mt-8">{cloudSummary}</div>
+        <div className="flex gap-8 mt-12">
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={testCloudConnection}
+            disabled={cloudBusy || cloudSaving}
+          >
+            Test connection
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={syncCloudNow}
+            disabled={
+              cloudBusy || cloudSaving || !!cloud?.syncing || !cloud?.enabled || !cloud?.available
+            }
+          >
+            Sync now
+          </button>
         </div>
       </div>
 

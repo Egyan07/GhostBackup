@@ -42,10 +42,59 @@ export interface VssStatus {
   service_version?: string;
 }
 
+export interface CloudConfig {
+  enabled?: boolean;
+  endpoint?: string;
+  region?: string;
+  bucket?: string;
+  prefix?: string;
+  access_key_id?: string;
+  path_style?: boolean;
+  allow_http?: boolean;
+  sync_after_backup?: boolean;
+}
+
+export interface CloudSyncResult {
+  uploaded_chunks: number;
+  uploaded_files: number;
+  uploaded_manifest: boolean;
+  deleted: number;
+  bytes_uploaded: number;
+  chunks?: number;
+  files?: number;
+  synced_at: string;
+}
+
+export interface CloudStatus {
+  enabled: boolean;
+  configured: boolean;
+  available: boolean;
+  ready: boolean;
+  reason: string;
+  encryption_required: boolean;
+  encryption_ok: boolean;
+  engine_available: boolean;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  access_key_id: string;
+  has_secret: boolean;
+  path_style: boolean;
+  allow_http: boolean;
+  sync_after_backup: boolean;
+  syncing: boolean;
+  started_at?: string | null;
+  last_sync?: string | null;
+  last_result?: CloudSyncResult | null;
+  last_error?: string | null;
+}
+
 export interface DashboardProtection {
   encryption_enabled: boolean;
   secondary_ssd: boolean;
   vss?: VssStatus;
+  cloud?: CloudStatus;
   last_verify: {
     ran_at: string;
     verified: number;
@@ -127,6 +176,7 @@ export interface BackupConfig {
   sites?: SourceFolder[];
   smtp?: SmtpConfig;
   retention?: RetentionConfig;
+  cloud?: CloudConfig;
 }
 
 export interface SourceFolder {

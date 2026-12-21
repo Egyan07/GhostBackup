@@ -82,11 +82,7 @@ def _validate_recipe_chunk(entry: Any) -> dict:
     return {"hash": hash_hex, "key_fingerprint": key_fp, "size": size}
 
 
-def load_recipe(path: Path) -> dict:
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Could not read backup recipe: {exc}") from exc
+def _parse_recipe_object(raw: Any) -> dict:
     if not isinstance(raw, dict) or raw.get("format") != RECIPE_FORMAT:
         raise RuntimeError("Invalid backup recipe format")
     chunks_raw = raw.get("chunks")
@@ -100,6 +96,38 @@ def load_recipe(path: Path) -> dict:
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         raise RuntimeError("Invalid file size in backup recipe")
     return {"format": RECIPE_FORMAT, "file_hash": str(raw.get("file_hash", "")), "size": size, "chunks": chunks}
+
+
+def parse_recipe_bytes(data: bytes) -> dict:
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Could not read backup recipe: {exc}") from exc
+    return _parse_recipe_object(raw)
+
+
+def load_recipe(path: Path) -> dict:
+    try:
+        return parse_recipe_bytes(Path(path).read_bytes())
+    except OSError as exc:
+        raise RuntimeError(f"Could not read backup recipe: {exc}") from exc
+
+
+def s3_client(
+    endpoint: str,
+    region: str,
+    bucket: str,
+    access_key_id: str,
+    secret_access_key: str,
+    allow_http: bool = False,
+    path_style: bool = True,
+) -> Any:
+    if _engine is None:
+        raise RuntimeError("Storage engine is not available")
+    return _engine.S3Client(
+        endpoint, region, bucket, access_key_id, secret_access_key,
+        allow_http, path_style,
+    )
 
 
 def _temp_path(dest: Path) -> Path:
@@ -329,6 +357,10 @@ class ChunkStore:
         if not path.exists():
             raise FileNotFoundError(f"Chunk {hash_hex[:8]}… is missing from the SSD")
         return self._decode_chunk(path.read_bytes(), hash_hex)
+
+    def decode_chunk_blob(self, blob: bytes, hash_hex: str) -> bytes:
+        """Decrypt and decompress a chunk blob downloaded from cloud storage."""
+        return self._decode_chunk(blob, hash_hex)
 
     def delete_chunk_files(self, hash_hex: str, key_fp: str) -> None:
         rel = chunk_rel_path(hash_hex, key_fp)

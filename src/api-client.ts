@@ -21,6 +21,8 @@ import type {
   DrillStatus,
   VerifyResult,
   VssStatus,
+  CloudConfig,
+  CloudStatus,
 } from "./types";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -228,6 +230,29 @@ export const api = {
 
   // VSS open-file snapshot service
   vssStatus: () => request("GET", "/vss/status") as Promise<VssStatus>,
+
+  // Cloud / offsite S3-compatible storage
+  cloudStatus: () => request("GET", "/cloud/status") as Promise<CloudStatus>,
+  updateCloud: (body: Partial<CloudConfig> & { secret_access_key?: string }) =>
+    request("PATCH", "/settings/cloud", body) as Promise<{ message: string; cloud: CloudStatus }>,
+  testCloud: () => request("POST", "/cloud/test") as Promise<{ ok: boolean; message: string }>,
+  syncCloud: () => request("POST", "/cloud/sync") as Promise<{ message: string; syncing: boolean }>,
+  getCloudRuns: (limit?: number) =>
+    request("GET", "/cloud/runs", null, limit ? { limit } : undefined) as Promise<RunSummary[]>,
+  getCloudRun: (id: number) => request("GET", `/cloud/runs/${id}`) as Promise<RunSummary>,
+  getCloudRunFiles: (id: number, library?: string) =>
+    request("GET", `/cloud/runs/${id}/files`, null, library ? { library } : undefined) as Promise<
+      RunFile[]
+    >,
+  cloudRestore: (body: {
+    run_id: number;
+    library?: string | null;
+    destination: string;
+    dry_run: boolean;
+    overwrite?: boolean;
+    paths?: string[];
+    use_original_path?: boolean;
+  }) => request("POST", "/cloud/restore", body) as Promise<RestoreResult>,
 
   // Alerts
   getAlerts: () => request("GET", "/alerts") as Promise<AlertData>,

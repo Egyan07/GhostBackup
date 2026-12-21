@@ -725,6 +725,35 @@ class ManifestDB:
                 ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_all_file_rows_for_cloud(self) -> list[dict]:
+        """Return file rows with run status for cloud sync planning."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT f.*, r.status AS run_status FROM files f "
+                "JOIN runs r ON r.id = f.run_id ORDER BY f.id"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_file_chunks(self, file_id: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT chunk_hash, key_fingerprint, chunk_size FROM file_chunks "
+                "WHERE file_id = ? ORDER BY chunk_index", (file_id,)
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def snapshot_to(self, destination: Path) -> None:
+        """Write a consistent copy of the manifest database to another path."""
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            target = sqlite3.connect(str(destination))
+            try:
+                self._conn.backup(target)
+                target.commit()
+            finally:
+                target.close()
+
     def get_latest_successful_run(self) -> Optional[dict]:
         with self._lock:
             row = self._conn.execute(

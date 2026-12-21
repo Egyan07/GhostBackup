@@ -77,3 +77,18 @@ logging:
   log_dir: logs
 
 sources: []                  # Add backup sources via the Settings panel in the UI
+
+# Optional offsite copy on S3-compatible object storage (Backblaze B2, Cloudflare R2,
+# Wasabi, AWS S3, MinIO). Cloud sync requires backup encryption to be turned on.
+# Never put secret keys here. Set GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY or use the
+# Settings panel to store the secret in Windows Credential Manager.
+cloud:
+  enabled: false
+  endpoint: ""               # e.g. https://s3.eu-central-003.backblazeb2.com
+  region: auto
+  bucket: ""
+  prefix: ghostbackup
+  access_key_id: ""          # GHOSTBACKUP_CLOUD_ACCESS_KEY_ID overrides this
+  path_style: true           # true works with most S3-compatible providers
+  allow_http: false          # true only for local MinIO tests
+  sync_after_backup: true

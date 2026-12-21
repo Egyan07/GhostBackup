@@ -87,6 +87,18 @@ DEFAULTS: dict = {
         "log_dir":        "logs",
     },
 
+    "cloud": {
+        "enabled":           False,
+        "endpoint":          "",
+        "region":            "auto",
+        "bucket":            "",
+        "prefix":            "ghostbackup",
+        "access_key_id":     "",
+        "path_style":        True,
+        "allow_http":        False,
+        "sync_after_backup": True,
+    },
+
     "sources": [],
 
     "circuit_breaker_threshold": 0.05,
@@ -229,6 +241,52 @@ class ConfigManager:
     def encryption_enabled(self) -> bool:
         """True only when encryption is enabled in config AND the key is set."""
         return bool(self.encryption_config_enabled and self.encryption_key)
+
+    # ── Cloud (S3-compatible offsite storage) ─────────────────────────────────
+
+    @property
+    def cloud_enabled(self) -> bool:
+        return bool(self._data.get("cloud", {}).get("enabled", False))
+
+    @property
+    def cloud_endpoint(self) -> str:
+        return str(self._data.get("cloud", {}).get("endpoint", "") or "").strip()
+
+    @property
+    def cloud_region(self) -> str:
+        return str(self._data.get("cloud", {}).get("region", "auto") or "auto").strip() or "auto"
+
+    @property
+    def cloud_bucket(self) -> str:
+        return str(self._data.get("cloud", {}).get("bucket", "") or "").strip()
+
+    @property
+    def cloud_prefix(self) -> str:
+        raw = str(self._data.get("cloud", {}).get("prefix", "ghostbackup") or "ghostbackup")
+        prefix = raw.strip("/")
+        return prefix or "ghostbackup"
+
+    @property
+    def cloud_access_key_id(self) -> str:
+        return os.getenv("GHOSTBACKUP_CLOUD_ACCESS_KEY_ID", "").strip() or str(
+            self._data.get("cloud", {}).get("access_key_id", "") or ""
+        ).strip()
+
+    @property
+    def cloud_secret_access_key(self) -> str:
+        return self._get_secret("cloud_secret_access_key", "GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY").strip()
+
+    @property
+    def cloud_path_style(self) -> bool:
+        return bool(self._data.get("cloud", {}).get("path_style", True))
+
+    @property
+    def cloud_allow_http(self) -> bool:
+        return bool(self._data.get("cloud", {}).get("allow_http", False))
+
+    @property
+    def cloud_sync_after_backup(self) -> bool:
+        return bool(self._data.get("cloud", {}).get("sync_after_backup", True))
 
     # ── Sources ───────────────────────────────────────────────────────────────
 
@@ -469,6 +527,28 @@ class ConfigManager:
                 isinstance(p, str) for p in updates["exclude_patterns"]
             ):
                 raise ValueError("exclude_patterns must be a list of strings")
+        for bool_key in ("cloud_enabled", "cloud_path_style", "cloud_allow_http", "cloud_sync_after_backup"):
+            if bool_key in updates and not isinstance(updates[bool_key], bool):
+                raise ValueError(f"{bool_key} must be true or false")
+        for text_key in ("cloud_endpoint", "cloud_region", "cloud_bucket", "cloud_prefix", "cloud_access_key_id"):
+            if text_key in updates and not isinstance(updates[text_key], str):
+                raise ValueError(f"{text_key} must be a string")
+        if "cloud_endpoint" in updates:
+            endpoint = updates["cloud_endpoint"].strip()
+            if endpoint and not re.match(r"^https?://", endpoint, re.IGNORECASE):
+                raise ValueError("cloud_endpoint must start with https:// or http://")
+            allow_http = updates.get("cloud_allow_http", self._data.get("cloud", {}).get("allow_http", False))
+            if endpoint.lower().startswith("http://") and allow_http is not True:
+                raise ValueError("cloud_endpoint with http:// requires allow_http for local tests")
+        if "cloud_prefix" in updates:
+            raw_prefix = updates["cloud_prefix"].strip("/")
+            if raw_prefix and (
+                "\\" in raw_prefix or "\x00" in raw_prefix
+                or any(part in ("", ".", "..") for part in raw_prefix.split("/"))
+            ):
+                raise ValueError("cloud_prefix contains invalid path segments")
+        if "cloud_bucket" in updates and any(ch.isspace() or ch in "/\\\x00" for ch in updates["cloud_bucket"]):
+            raise ValueError("cloud_bucket contains invalid characters")
 
     def update(self, updates: dict) -> List[str]:
         """
@@ -493,6 +573,15 @@ class ConfigManager:
             "exclude_patterns":          ("backup",      "exclude_patterns"),
             "circuit_breaker_threshold": ("circuit_breaker_threshold",),
             "immutable_days":            ("retention",   "immutable_days"),
+            "cloud_enabled":             ("cloud",       "enabled"),
+            "cloud_endpoint":            ("cloud",       "endpoint"),
+            "cloud_region":              ("cloud",       "region"),
+            "cloud_bucket":              ("cloud",       "bucket"),
+            "cloud_prefix":              ("cloud",       "prefix"),
+            "cloud_access_key_id":       ("cloud",       "access_key_id"),
+            "cloud_path_style":          ("cloud",       "path_style"),
+            "cloud_allow_http":          ("cloud",       "allow_http"),
+            "cloud_sync_after_backup":   ("cloud",       "sync_after_backup"),
         }
         ignored = []
         for key, val in updates.items():

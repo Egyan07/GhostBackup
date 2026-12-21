@@ -184,7 +184,7 @@ jobs:
         run: |
           cd backend
           mypy api.py syncer.py config.py manifest.py errors.py \
-            --config-file mypy.ini
+            chunk_store.py cloud.py --config-file mypy.ini
 
       - name: Install Node dependencies
         run: npm install --legacy-peer-deps

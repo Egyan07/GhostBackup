@@ -34,6 +34,13 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 
+from cloud import (
+    CLOUD_MANIFEST_PREFIX,
+    CloudBackend,
+    CloudError,
+    CloudSyncer,
+    cloud_status,
+)
 from config import ConfigManager
 from manifest import ManifestDB
 from reporter import Reporter, AlertLevel, build_health_report_html
@@ -60,6 +67,14 @@ _watcher:    Optional[FileWatcher]     = None
 _active_run: Optional[dict]  = None
 _run_mutex:  threading.Lock = threading.Lock()  # protects _active_run mutations from thread pool
 _restore_active = False
+_cloud_state: dict[str, Any] = {
+    "syncing": False,
+    "started_at": None,
+    "last_sync": None,
+    "last_result": None,
+    "last_error": None,
+}
+_cloud_state_lock: threading.Lock = threading.Lock()
 
 
 def _get_active_run_snapshot() -> Optional[dict]:
@@ -330,6 +345,30 @@ class ConfigUpdateRequest(BaseModel):
     circuit_breaker_threshold: Optional[float]     = None
 
 
+class CloudSettingsRequest(BaseModel):
+    enabled:            Optional[bool] = None
+    endpoint:           Optional[str]  = None
+    region:             Optional[str]  = None
+    bucket:             Optional[str]  = None
+    prefix:             Optional[str]  = None
+    access_key_id:      Optional[str]  = None
+    secret_access_key:  Optional[str]  = None
+    path_style:         Optional[bool] = None
+    allow_http:         Optional[bool] = None
+    sync_after_backup:  Optional[bool] = None
+
+
+class CloudRestoreRequest(BaseModel):
+    run_id:            int
+    library:           Optional[str] = None
+    subfolder:         Optional[str] = None
+    paths:             Optional[list[str]] = None
+    destination:       Optional[str] = None
+    dry_run:           bool = True
+    overwrite:         bool = False
+    use_original_path: bool = False
+
+
 class SiteRequest(BaseModel):
     label:   Optional[str] = None
     name:    Optional[str] = None
@@ -357,6 +396,61 @@ class RetentionUpdateRequest(BaseModel):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _cloud_status_payload(
+    cfg: Optional[ConfigManager] = None,
+    syncer: Optional[LocalSyncer] = None,
+) -> dict:
+    active_cfg = cfg or _config
+    if active_cfg is None:
+        raise HTTPException(500, "Config not initialised")
+    payload = cloud_status(active_cfg, syncer if syncer is not None else _syncer)
+    with _cloud_state_lock:
+        payload["syncing"] = bool(_cloud_state["syncing"])
+        payload["started_at"] = _cloud_state["started_at"]
+        payload["last_sync"] = _cloud_state["last_sync"]
+        payload["last_result"] = _cloud_state["last_result"]
+        payload["last_error"] = _cloud_state["last_error"]
+    return payload
+
+
+def _claim_cloud_sync() -> bool:
+    with _cloud_state_lock:
+        if _cloud_state["syncing"]:
+            return False
+        _cloud_state["syncing"] = True
+        _cloud_state["started_at"] = datetime.now(timezone.utc).isoformat()
+        _cloud_state["last_error"] = None
+        return True
+
+
+def _run_cloud_sync_job(
+    cfg: ConfigManager,
+    manifest: ManifestDB,
+    syncer: Optional[LocalSyncer],
+) -> None:
+    try:
+        result = CloudSyncer(cfg, manifest, syncer).sync()
+        with _cloud_state_lock:
+            _cloud_state["last_result"] = result
+            _cloud_state["last_sync"] = result.get("synced_at") or datetime.now(timezone.utc).isoformat()
+            _cloud_state["last_error"] = None
+        logger.info(f"Cloud sync complete — {result}")
+    except Exception as exc:
+        with _cloud_state_lock:
+            _cloud_state["last_error"] = str(exc)
+        logger.error(f"Cloud sync failed: {exc}")
+    finally:
+        with _cloud_state_lock:
+            _cloud_state["syncing"] = False
+
+
+def _require_cloud_restore(cfg: ConfigManager, syncer: Optional[LocalSyncer]) -> dict:
+    status = cloud_status(cfg, syncer)
+    if not status["engine_available"] or not status["configured"] or not status["encryption_ok"]:
+        raise HTTPException(400, status["reason"] or "Cloud restore is not configured")
+    return status
+
 
 def _new_run_state(run_id: int, full: bool) -> dict:
     return {
@@ -634,6 +728,21 @@ async def run_backup_job(
             except Exception as prune_err:
                 logger.warning(f"Auto prune failed: {prune_err}")
 
+        if (
+            final_status == "success"
+            and getattr(cfg, "cloud_enabled", False) is True
+            and getattr(cfg, "cloud_sync_after_backup", True) is True
+        ):
+            cloud_info = cloud_status(cfg, syncer)
+            if not cloud_info["available"]:
+                logger.warning(f"Auto cloud sync skipped: {cloud_info['reason']}")
+                with _cloud_state_lock:
+                    _cloud_state["last_error"] = cloud_info["reason"]
+            elif _claim_cloud_sync():
+                await asyncio.to_thread(_run_cloud_sync_job, cfg, manifest, syncer)
+            else:
+                logger.info("Auto cloud sync skipped: a cloud sync is already running")
+
         logger.info(f"Run #{run_id} complete — {final_status}")
 
         if final_status == "success" and scheduler:
@@ -907,6 +1016,273 @@ async def get_vss_status(cfg: ConfigManager = Depends(provide_config)):
     return await asyncio.to_thread(vss_status, enabled, True)
 
 
+# ── Cloud / offsite storage ───────────────────────────────────────────────────
+
+@app.get("/cloud/status")
+async def get_cloud_status(
+    cfg: ConfigManager = Depends(provide_config),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    return _cloud_status_payload(cfg, syncer)
+
+
+@app.patch("/settings/cloud")
+async def update_cloud_settings(
+    req: CloudSettingsRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    field_map = {
+        "enabled": "cloud_enabled",
+        "endpoint": "cloud_endpoint",
+        "region": "cloud_region",
+        "bucket": "cloud_bucket",
+        "prefix": "cloud_prefix",
+        "access_key_id": "cloud_access_key_id",
+        "path_style": "cloud_path_style",
+        "allow_http": "cloud_allow_http",
+        "sync_after_backup": "cloud_sync_after_backup",
+    }
+    updates: dict[str, Any] = {}
+    for req_field, cfg_key in field_map.items():
+        value = getattr(req, req_field)
+        if value is not None:
+            updates[cfg_key] = value
+    if req.secret_access_key is not None and req.secret_access_key.strip():
+        saved = cfg.save_secret(
+            "cloud_secret_access_key", req.secret_access_key.strip()
+        )
+        if not saved:
+            raise HTTPException(
+                400,
+                "Could not save the cloud secret in Windows Credential Manager. "
+                "Set GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY instead.",
+            )
+    ignored: list[str] = []
+    if updates:
+        try:
+            ignored = cfg.update(updates)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    response: dict[str, Any] = {
+        "message": "Cloud settings updated",
+        "cloud": _cloud_status_payload(cfg, syncer),
+    }
+    if ignored:
+        response["ignored_keys"] = ignored
+    return response
+
+
+@app.post("/cloud/test")
+@_limiter.limit("5/minute")
+async def test_cloud_connection(
+    request: Request,
+    cfg: ConfigManager = Depends(provide_config),
+):
+    status = cloud_status(cfg)
+    if not status["engine_available"] or not status["configured"]:
+        raise HTTPException(400, status["reason"] or "Cloud settings are incomplete")
+    try:
+        def _check() -> None:
+            CloudBackend(cfg).list(CLOUD_MANIFEST_PREFIX)
+        await asyncio.to_thread(_check)
+    except CloudError as exc:
+        raise HTTPException(400, str(exc))
+    return {"ok": True, "message": "Cloud connection OK"}
+
+
+@app.post("/cloud/sync")
+@_limiter.limit("10/minute")
+async def start_cloud_sync(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    status = cloud_status(cfg, syncer)
+    if not status["enabled"]:
+        raise HTTPException(400, "Cloud sync is turned off")
+    if not status["available"]:
+        raise HTTPException(400, status["reason"] or "Cloud sync is not ready")
+    if not _claim_cloud_sync():
+        raise HTTPException(409, "A cloud sync is already running")
+    background_tasks.add_task(_run_cloud_sync_job, cfg, manifest, syncer)
+    return {"message": "Cloud sync started", "syncing": True}
+
+
+@app.get("/cloud/runs")
+async def get_cloud_runs(
+    limit: int = Query(default=30, ge=1, le=200),
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    _require_cloud_restore(cfg, syncer)
+    cloud = CloudSyncer(cfg, manifest, syncer)
+    try:
+        return await asyncio.to_thread(lambda: cloud.list_runs(limit=limit, force=True))
+    except CloudError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/cloud/runs/{run_id}")
+async def get_cloud_run(
+    run_id: int,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    _require_cloud_restore(cfg, syncer)
+    cloud = CloudSyncer(cfg, manifest, syncer)
+    try:
+        run = await asyncio.to_thread(cloud.get_run, run_id, True)
+    except CloudError as exc:
+        raise HTTPException(400, str(exc))
+    if not run:
+        raise HTTPException(404, f"Cloud run #{run_id} not found")
+    return run
+
+
+@app.get("/cloud/runs/{run_id}/files")
+async def get_cloud_run_files(
+    run_id: int,
+    library: Optional[str] = None,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    _require_cloud_restore(cfg, syncer)
+    cloud = CloudSyncer(cfg, manifest, syncer)
+    try:
+        return await asyncio.to_thread(cloud.get_files, run_id, library)
+    except CloudError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/cloud/restore")
+@_limiter.limit("5/minute")
+async def restore_from_cloud(
+    request: Request,
+    req: CloudRestoreRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    _require_cloud_restore(cfg, syncer)
+    cloud = CloudSyncer(cfg, manifest, syncer)
+    try:
+        run = await asyncio.to_thread(cloud.get_run, req.run_id, True)
+        if not run:
+            raise HTTPException(404, f"Cloud run #{req.run_id} not found")
+        if run.get("status") == "failed":
+            raise_gb("GB-E040")
+        files = await asyncio.to_thread(cloud.get_files, req.run_id, req.library)
+        if req.subfolder:
+            files = [f for f in files if req.subfolder in str(f.get("original_path", ""))]
+        if req.paths is not None:
+            wanted = set(req.paths)
+            files = [f for f in files if f.get("original_path") in wanted]
+    except CloudError as exc:
+        raise HTTPException(400, str(exc))
+    if not files:
+        raise_gb("GB-E041", 404)
+
+    use_original = req.use_original_path
+    dest_root = None
+    if use_original:
+        dest_label = "Original locations"
+    else:
+        raw_dest = req.destination or ""
+        if not raw_dest.strip():
+            raise_gb("GB-E042")
+        if "\x00" in raw_dest:
+            raise_gb("GB-E042")
+        if ".." in Path(raw_dest).parts:
+            raise_gb("GB-E042")
+        dest_resolved = Path(raw_dest).resolve()
+        if os.name == "nt":
+            drive = dest_resolved.drive
+            if not drive or not drive[0].isalpha():
+                raise_gb("GB-E042")
+        dest_root = Path(dest_resolved)
+        dest_label = raw_dest
+
+    if req.dry_run:
+        sources = cfg.get_enabled_sources()
+        if use_original:
+            preview = []
+            for f in files:
+                original = (f.get("original_path") or "").strip()
+                preview.append({
+                    "name": f["name"],
+                    "size": f.get("size", 0),
+                    "path": f.get("backup_path", ""),
+                    "exists": bool(original) and Path(original).exists(),
+                })
+        else:
+            assert dest_root is not None
+            preview = [
+                {
+                    "name": f["name"],
+                    "size": f.get("size", 0),
+                    "path": f.get("backup_path", ""),
+                    "exists": (dest_root / restore_rel_path(f, sources)).resolve().exists(),
+                }
+                for f in files
+            ]
+        return {
+            "dry_run": True,
+            "files_to_restore": len(files),
+            "destination": dest_label,
+            "existing_files": sum(1 for p in preview if p["exists"]),
+            "files": preview,
+        }
+
+    global _restore_active
+    if _restore_active:
+        raise HTTPException(409, "A restore operation is already in progress")
+    _restore_active = True
+    loop = asyncio.get_running_loop()
+    try:
+        result = await loop.run_in_executor(
+            None,
+            lambda: cloud.restore_files(
+                files,
+                req.destination or "",
+                overwrite=req.overwrite,
+                use_original_path=req.use_original_path,
+            ),
+        )
+        manifest.record_drill(
+            restore_run_id=req.run_id,
+            notes=f"Cloud restore of run #{req.run_id} to {dest_label}",
+        )
+        skipped = result.get("skipped", 0)
+        message = (
+            f"Cloud restore complete — {result.get('restored', 0)} files "
+            f"written to {dest_label}"
+        )
+        if skipped:
+            message += (
+                f", {skipped} left alone because a file of that name was already "
+                f"there (turn on overwrite to replace them)"
+            )
+        return {
+            "dry_run": False,
+            "message": message,
+            "files_count": result.get("restored", 0),
+            "files_skipped": skipped,
+            "files_failed": result.get("failed", 0),
+            "destination": dest_label,
+            "errors": result.get("errors", []),
+        }
+    except Exception as exc:
+        raise HTTPException(500, f"Cloud restore failed: {exc}")
+    finally:
+        _restore_active = False
+
+
 @app.get("/dashboard")
 async def dashboard(cfg: ConfigManager = Depends(provide_config),
                     manifest: ManifestDB = Depends(get_manifest),
@@ -935,6 +1311,7 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
             "encryption_enabled": bool(cfg.encryption_enabled),
             "secondary_ssd":      bool(cfg.secondary_ssd_path),
             "vss":               vss_status(bool(getattr(cfg, "vss_enabled", True))),
+            "cloud":             _cloud_status_payload(cfg, _syncer),
             "last_verify":        last_verify,
             "last_drill":         last_drill,
             "retention": {
