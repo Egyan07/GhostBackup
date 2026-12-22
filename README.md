@@ -6,42 +6,38 @@
 [![License](https://img.shields.io/github/license/Egyan07/GhostBackup)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
 
-GhostBackup protects Windows PCs from data loss, ransomware and disk failure. It copies folders to local SSDs, syncs encrypted copies to S3-compatible cloud storage, keeps a verified copy on a removable drive, and saves full disk images. It can also build a bootable Windows PE recovery drive. A central console shows the status and alerts of several backup PCs in one place.
+GhostBackup is an encrypted backup app for Windows. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
 
-It runs on Windows 10 and 11. Every file is encrypted with AES-256-GCM, deduplicated and compressed with zstd, then checked against the source hash. It was built for a small UK accounting firm that must keep seven years of daily records.
+It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11.
 
-## Features
+## What it does
 
-| Area | What it does |
-|---|---|
-| Scheduled and live backups | Runs daily and when files change. Uses VSS snapshots for open files. Deduplicates chunks and compresses with zstd. |
-| Storage targets | Primary SSD, optional second SSD, S3-compatible cloud storage, and a removable drive for offline copies. |
-| Encryption and checks | AES-256-GCM on every chunk and whole-file copy. Source hash check after every write. Weekly automatic verification. |
-| Ransomware guard | Checks for mass changes, known ransom extensions and canary files. Pauses backups and cloud sync when a check hits. |
-| Restore | Restore whole runs or selected files. Dry-run preview, hash check, version history, and restore drill reminders. |
-| Bare-metal recovery | Full disk images to the encrypted store. Restore to a disk or a VHDX file. Build WinPE ISO or USB recovery media. |
-| Central console | Separate web app with agent heartbeats, alerts, roles, audit log and email alerts. |
-| Compliance | Daily retention for 365 days, weekly retention for 2,555 days, immutable window, and a PDF health report. |
+- **Runs on a schedule and when files change.** Open files such as QuickBooks databases are read from a Windows snapshot, so work does not stop during a backup.
+- **Saves space without losing history.** Files are split into chunks, compressed with zstd and stored once. Old whole-file backups stay restorable.
+- **Encrypts every copy.** Chunks and files use AES-256-GCM. Each copy is checked against the source hash after it is written.
+- **Keeps copies in several places.** Primary SSD, optional second SSD, S3-compatible cloud storage and a removable drive for offline copies.
+- **Watches for ransomware.** Mass file changes, known ransom extensions and canary files can pause backups and cloud sync until you resume them.
+- **Restores what you need.** One file, an earlier version, a whole folder or a full disk. You can also build a Windows PE recovery USB or ISO.
+- **Watches several PCs from one page.** The central console collects heartbeats, alerts and run history from each backup PC.
+- **Keeps records for seven years.** Daily backups for 365 days, weekly backups for 2,555 days, an immutable window and a PDF health report.
 
 ## Screenshots
 
-| Dashboard | Restore |
+![Dashboard](screenshots/Dashboard.png)
+
+| Restore | Version History |
 |:---:|:---:|
-| ![Dashboard](screenshots/Dashboard.png) | ![Restore](screenshots/Restore.png) |
-| **Version History** | **Full Disk Images** |
-| ![Version history](screenshots/Version%20History.png) | ![Full disk images](screenshots/Full%20Images.png) |
-| **Recovery Media** | **Offsite Cloud Backup** |
-| ![Recovery media](screenshots/Recovery%20Media.png) | ![Cloud backup](screenshots/Cloud%20Backup.png) |
-| **Ransomware Guard and Offline Copy** | **Central Console** |
-| ![Ransomware guard](screenshots/Security.png) | ![Central console](screenshots/Console%20Overview.png) |
+| ![Restore](screenshots/Restore.png) | ![Version History](screenshots/Version%20History.png) |
+| **Full Disk Images** | **Recovery Media** |
+| ![Full Disk Images](screenshots/Full%20Images.png) | ![Recovery Media](screenshots/Recovery%20Media.png) |
+| **Offsite Cloud Backup** | **Ransomware Guard and Offline Copy** |
+| ![Cloud Backup](screenshots/Cloud%20Backup.png) | ![Ransomware Guard](screenshots/Security.png) |
+| **Central Console** | **Alert Email** |
+| ![Central Console](screenshots/Console%20Overview.png) | ![Alert Email](screenshots/Email%20Alerts.png) |
 
-Alert emails look like this. Nothing is sent unless SMTP is on.
+## Install
 
-<img src="screenshots/Email%20Alerts.png" alt="Alert email" width="620">
-
-## Quick Start
-
-**Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds the desktop and Start menu shortcuts.
+**Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds desktop and Start menu shortcuts.
 
 **From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
 
@@ -52,86 +48,108 @@ install.bat
 start.bat
 ```
 
-`install.bat` installs the dependencies, builds the Rust helpers, installs the VSS service (Windows asks for administrator rights), asks for the source folder and SSD paths, then writes `backend/config/config.yaml` and generates the encryption key. Copy the key to a safe place before you close the window. If you lose it, the backups cannot be recovered.
+`install.bat` installs the dependencies, builds the Rust helpers, installs the VSS service (Windows asks for administrator rights), and asks where your files are and where the backups should go. It writes `backend/config/config.yaml` and prints the encryption key once. Copy the key to a safe place before you close the window. If you lose it, the backups cannot be opened.
 
-More setup steps are in [SETUP.md](SETUP.md).
+More steps are in [SETUP.md](SETUP.md).
 
-## How a Backup Run Works
+## How a backup works
 
-1. **Snapshot.** GhostBackup asks the `GhostBackupVSS` service for a read-only volume snapshot. Files are read from the snapshot, so open files such as QuickBooks `.QBW` are copied in a consistent state. If the service is off, the backup reads the live folders and retries locked files once.
-2. **Scan.** The app reads the source folders and finds new and changed files.
-3. **Chunk and encrypt.** With deduplication on, the Rust storage engine splits each file into content-defined chunks with a 512 KiB average size, compresses each chunk with zstd, stores each unique chunk once, then encrypts it with AES-256-GCM. Each file gets a small recipe that lists its chunks in order. If deduplication is off, each file is copied and encrypted whole.
-4. **Copy.** Chunks and recipes go to the primary SSD, then to the second SSD if you set one. The original files stay where they are.
-5. **Verify.** Every new chunk and whole-file copy is hashed and checked against the source hash. A mismatch fails that file and raises an alert.
-6. **Record.** Every file result, run and config change goes into SQLite. The Logs page exports run history as CSV and builds a PDF health report.
+When a run starts, GhostBackup asks the `GhostBackupVSS` service for a read-only snapshot of each drive. Files are copied from that snapshot, so open files such as `.QBW` databases are consistent. If the service is not running, the app reads the live folders and retries locked files once after the run.
 
-A run starts from the schedule in `config.yaml` or from the file watcher. The watcher waits 5 seconds after the last change, then holds off for 30 seconds. You can stop or start it in **Settings > Real-time file watcher**. The watcher and startup entry work after Windows login only, because encryption keys are per user.
+The storage engine splits each file into content-defined chunks, compresses each chunk with zstd and stores each unique chunk once. Chunks and recipes are encrypted with AES-256-GCM and copied to the primary SSD, then to the second SSD if you set one. Each new chunk is checked against the source hash. A mismatch fails that file and raises an alert.
 
-The circuit breaker stops a source folder when more than 5 percent of its files fail, provided at least three fail. The scheduler checks verification every 12 hours. If the last check is more than 7 days old, it verifies the stored backups and alerts on corrupt or missing files.
+A run starts from the schedule in `config.yaml` or from the file watcher. The watcher waits 5 seconds after the last change, then holds off for 30 seconds. You can stop or start it in **Settings > Real-time file watcher**. The watcher and startup entry work after Windows login only, because encryption keys are per user. If more than 5 percent of a folder's files fail (at least three files), the circuit breaker stops that folder and alerts you. Every run, file result and config change goes into SQLite. The Logs page exports run history as CSV and builds a PDF health report.
 
-## Protection
+## Getting files back
 
-- **Ransomware guard.** Before a run, the app checks for mass changes or deletions, known ransom file extensions, and canary files in each source folder. When a check hits, the backup stops and all backup runs, cloud sync and prune stay paused until you resume in **Settings > Ransomware protection & offline copy**.
-- **Offline drive copy.** The app copies the encrypted backup store to a removable drive, verifies the manifest, then ejects the drive. Turn it on in the same Settings card.
-- **Cloud copy.** GhostBackup copies encrypted chunks and files to S3-compatible storage such as Backblaze B2, Cloudflare R2, Wasabi, AWS S3 or MinIO. Set it up in **Backup Config > Offsite cloud backup**. Encryption must be on. `cloud.lock_days` stops sync from deleting recent cloud objects. Configure Object Lock on your bucket for true immutability.
-- **Integrity check.** Run **Verify Integrity Now** in Settings, or let the weekly check do it. A corrupt or missing file raises an alert.
+The **Restore** page lists the runs you can restore from. Pick a date and a library, then tick the files you want or search by name. If you tick nothing, the whole library is restored. Run a dry-run preview first. Restore writes decrypted files to a folder you choose or back to their original locations. Every restored file is checked against its backup hash, and existing files are skipped unless you turn on Replace existing files.
 
-## Recovery
+The **Version History** page lists saved versions of each file and restores a chosen version. The **Full Images** page makes a sector-by-sector image of a physical disk and restores it to a disk or a VHDX file. It uses an elevated helper and refuses the disk that holds Windows. The **Recovery Media** page builds a Windows PE ISO or USB drive with the standalone restore tool. It needs the Windows ADK and the WinPE add-on on the build PC.
 
-The **Restore** page lists available runs. Pick a date, pick a library, then tick files or search by name. If you tick no files, the whole library is restored. Run a dry-run preview first. Restore writes decrypted files to a folder you choose or back to their original locations. Each file is checked against its backup hash. Existing files are skipped unless you turn on Replace existing files.
+Restore drills are tracked separately. If you have not restored anything for 30, 37 or 44 days, the app reminds you. A backup nobody has restored is only a guess.
 
-The **Version History** page lists saved versions of each file and restores a chosen version. The **Full Images** page creates an image of a physical disk every sector using an elevated helper, and restores an image to a disk or a VHDX file. The helper refuses the disk that holds Windows. The **Recovery Media** page builds a Windows PE ISO or USB drive with the standalone restore tool. It needs the Windows ADK and the WinPE add-on on the build PC.
+## Ransomware and offline copies
 
-Restore drills are tracked separately. The app reminds you at 30, 37 and 44 days if a drill has not been done.
+Before each backup, the ransomware guard checks for mass changes or deletions, known ransom file extensions, and canary files in each source folder. When a check hits, the current run stops and backups, cloud sync and prune stay paused until you resume in **Settings > Ransomware protection & offline copy**.
 
-## Central Console
+In the same card you can turn on the offline drive copy. After each successful run, GhostBackup copies the encrypted backup store to a removable drive, verifies the manifest, then ejects the drive so it stays offline.
 
-The central console is a separate FastAPI and PostgreSQL web app. It receives summary heartbeats from backup PCs and shows agent health, last runs, open alerts, an audit log and an SMTP alert log. Roles are Admin, Operator and Viewer. Heartbeats carry summary data only, not file names or content. The console does not copy files or start remote runs.
+The weekly integrity check runs on its own. You can run it now with **Verify Integrity Now** in Settings. Any corrupt or missing file raises an alert.
 
-Deploy it with Docker Compose and Caddy, or install it as a Windows service. See [SETUP.md](SETUP.md#central-console).
+## Cloud copies
+
+GhostBackup can copy encrypted chunks and files to S3-compatible storage such as Backblaze B2, Cloudflare R2, Wasabi, AWS S3 or MinIO. Set it up in **Backup Config > Offsite cloud backup**. Encryption must be on. The secret key is stored in Windows Credential Manager.
+
+`cloud.lock_days` (30 by default) stops cloud sync from deleting cloud objects newer than that window. For true immutability, set an Object Lock or retention rule on your bucket at the provider. The app does not control provider-side Object Lock.
+
+## Central console
+
+The central console is a separate FastAPI and PostgreSQL web app. Backup PCs send it summary heartbeats, and it shows agent health, last runs, open alerts, an audit log and an email outbox. It has Admin, Operator and Viewer roles. Heartbeats carry status only, not file names or content. The console does not copy files or start remote runs.
+
+Run it with Docker Compose and Caddy, or install it as a Windows service. The setup steps are in [SETUP.md](SETUP.md#central-console).
 
 ## Retention
 
-Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The seven-year compliance floor cannot be lowered in the UI. A seven-day guard window stops prune from touching recent backups. A seven-day immutable window blocks deletion inside it. Prune runs after each successful run and can be turned off in **Settings > Retention Policy**.
+Daily snapshots are kept for 365 days. Weekly snapshots are kept for 2,555 days, which is seven years. The seven-year compliance floor cannot be lowered in the UI. A seven-day guard window protects recent backups from prune, and a seven-day immutable window blocks deletion inside it. Prune runs after each successful run and can be turned off in **Settings > Retention Policy**.
 
-The app provides the tools for a retention policy. It is not a compliance certificate, and the rules differ by country.
+The app gives you the tools for a retention policy. It is not a compliance certificate, and the rules differ by country.
 
 ## Configuration
 
-`backend/config/config.yaml` holds the SSD paths, source folders, encryption switch, deduplication switch (`dedup_enabled`), zstd level (`compression_level`, 0 to 22), schedule, retention values, circuit breaker threshold, watcher timings, and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
+`backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
 
 | Variable | When it is needed | What it holds |
 |---|---|---|
-| `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in Windows Credential Manager with a `.env.local` fallback. If you lose it, the backups cannot be opened. |
+| `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in Windows Credential Manager with a `.env.local` fallback |
 | `GHOSTBACKUP_HKDF_SALT` | Recommended | Salt for key derivation, unique per installation |
 | `GHOSTBACKUP_SMTP_PASSWORD` | When email is on | SMTP password. Gmail needs an App Password. |
 | `GHOSTBACKUP_CLOUD_ACCESS_KEY_ID` | When cloud sync is on | S3 access key ID |
 | `GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY` | When cloud sync is on | S3 secret access key |
-| `GHOSTBACKUP_ADK_ROOT` | Optional | Windows ADK root for recovery media builds if it is not in the default path |
+| `GHOSTBACKUP_ADK_ROOT` | Optional | Windows ADK root for recovery media builds |
 | `GHOSTBACKUP_RECOVERY_TOOL` | Optional | Path to `ghostbackup-recovery.exe` for recovery media builds |
 | `GHOSTBACKUP_API_PORT` | Optional | Backend port, 8765 by default |
 | `GHOSTBACKUP_API_TOKEN` | Never | Generated for each launch by Electron |
 
-## Security
+## Security and limits
 
-The backend listens on 127.0.0.1 only and checks an `X-API-Key` header on every route except `/health`. Electron generates that token with `crypto.randomBytes(32)` at each launch, and the backend compares it in constant time. Requests are rate limited.
+The backend listens on 127.0.0.1 only and checks an `X-API-Key` header on every route except `/health`. Electron creates that token at each launch and the backend compares it in constant time. Requests are rate limited. The VSS service accepts requests only through a local named pipe and only users in the `GhostBackup Users` group can read its token. The imaging helper runs elevated with a one-time token and refuses the system disk. The central console sits behind Caddy with local accounts, rate-limited login and encrypted SMTP secrets.
 
-The VSS service accepts requests only through a local named pipe. Only users in the `GhostBackup Users` group can read its token. Encrypted manifest snapshots use the same key as the backups. Full disk images run through an elevated helper with a one-time token, and the helper refuses the system disk. The recovery media build verifies the tool SHA-256 before it starts. The central console is a separate service behind Caddy, with local accounts, rate-limited login, encrypted SMTP secrets and no direct public port.
+There has been no outside security audit. The local API has no TLS because it never leaves the machine. Read [SECURITY.md](SECURITY.md) for the threat model.
 
-The window runs with sandbox and context isolation on, under a CSP that pins `connect-src` and allows no `unsafe-eval`. Restore paths are checked for null bytes, `..` sequences and drive letters before anything is written.
-
-There has been no outside security audit. The API has no TLS because it never leaves the machine. See [SECURITY.md](SECURITY.md) for the threat model.
-
-## Limits
+Known limits:
 
 - Windows only. There is no macOS or Linux build.
 - Local drives and S3-compatible cloud storage only. No NAS or network share target.
-- Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once after the run and skipped if it stays locked.
-- Deduplication and compression need the Rust storage engine. Full disk images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
-- One desktop user per PC. The central console shows status and alerts only. It has no remote control, MFA, SSO or multi-tenant support.
-- The watcher and startup entry work after user login only, because encryption keys are per user.
+- Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
+- Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
+- One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
+- The watcher and startup entry work after user login only.
 - Tested up to about 50 GB. Larger libraries have not been tested.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
+
+## Development
+
+The desktop app is React 18 with TypeScript in strict mode, running in Electron 45 and built by Vite. The backend is FastAPI with SQLite, APScheduler and Watchdog. Rust crates add the VSS service, storage engine, imaging helper and recovery tool. The central console is a separate FastAPI app with PostgreSQL and a Vite-built React UI under `src/console`.
+
+```bash
+pip install -r backend/requirements.txt
+npm install --legacy-peer-deps
+npm run dev          # Vite on port 3000 plus Electron
+```
+
+| Check | Command |
+|---|---|
+| Backend tests (688) | `pytest backend/tests -v` |
+| Frontend tests (321) | `npm run test:frontend` |
+| Electron tests (119) | `npm run test:electron` |
+| Rust tests | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
+| Console UI build | `npm run build:console` |
+| Coverage | `npm run test:coverage` |
+| Types | `npm run typecheck` |
+| Lint | `npm run lint` |
+| Formatting | `npm run format:check` |
+
+CI runs these checks on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship.
 
 ## API
 
@@ -204,7 +222,7 @@ The desktop backend has 59 endpoints. Everything except `/health` needs the API 
 
 </details>
 
-## Troubleshooting
+## If something goes wrong
 
 | Symptom | Cause and fix |
 |---|---|
@@ -212,38 +230,12 @@ The desktop backend has 59 endpoints. Everything except `/health` needs the API 
 | "Service stopped unexpectedly" | Python dependencies are missing or broken. Run `pip install -r backend/requirements.txt` and relaunch. |
 | No alert email | Check SMTP settings and send the test message from Settings. Gmail needs an App Password on port 587. |
 | Nothing runs on schedule | Check that the dot in the sidebar is green, then check `schedule.time` and the timezone in the config. |
-| A file is missing on the SSD | Encrypted files are stored with the `.ghostenc` extension or as chunks. Open them through the app, not Explorer. |
+| A file is missing on the SSD | Files are encrypted and stored as `.ghostenc` files or chunks. Open them through the app, not Explorer. |
 | Full image or recovery media asks for administrator approval | The imaging helper and DISM need admin rights. Approve the Windows prompt. |
 | Recovery media build says ADK not found | Install the Windows ADK and the WinPE add-on, then reload the page. |
 | Backups are paused | The ransomware guard hit a check. Check the alert and source files, then resume in Settings. |
 | Console shows no agents | Create an enrollment code in the console, then call `POST /console/enroll` on the backup PC with the console URL and the code. |
 | Updating | `git pull`, then `pip install -r backend/requirements.txt`, then `npm install --legacy-peer-deps` |
-
-## Development
-
-The desktop app is React 18 with TypeScript in strict mode, running in Electron 45 and built by Vite. The backend is FastAPI with SQLite, APScheduler and Watchdog. Rust crates add the VSS service, storage engine, imaging helper and recovery tool. The central console is a separate FastAPI app with PostgreSQL and a Vite-built React UI under `src/console`.
-
-```bash
-pip install -r backend/requirements.txt
-npm install --legacy-peer-deps
-npm run dev          # Vite on port 3000 plus Electron
-```
-
-| Check | Command |
-|---|---|
-| Backend tests (687) | `pytest backend/tests -v` |
-| Frontend tests (321) | `npm run test:frontend` |
-| Electron tests (119) | `npm run test:electron` |
-| Rust tests | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
-| Console UI build | `npm run build:console` |
-| Coverage | `npm run test:coverage` |
-| Types | `npm run typecheck` |
-| Lint | `npm run lint` |
-| Formatting | `npm run format:check` |
-
-CI runs these checks on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship.
-
-Contributions are welcome. Linux and macOS support, network share targets and end-to-end tests are open items. Run the checks above before you open a pull request.
 
 ## Docs
 
@@ -252,6 +244,8 @@ Contributions are welcome. Linux and macOS support, network share targets and en
 - [OFFSITE.md](OFFSITE.md) keeping a copy away from the building
 - [SECURITY.md](SECURITY.md) threat model and reporting
 - [CHANGELOG.md](CHANGELOG.md) release history
+
+Contributions are welcome. Linux and macOS support, network share targets and end-to-end tests are open items.
 
 ## License
 

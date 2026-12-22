@@ -4,7 +4,7 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
-## Unreleased — Hardening, Offsite and Recovery Features
+## v4.0.0 — Cloud Sync, Ransomware Guard, Imaging and Central Console
 
 ### Added
 - **S3-compatible cloud sync.** Upload encrypted chunks and files to S3-compatible storage, test the connection, sync on demand or after each run, and restore from cloud runs. Large files stream in multipart uploads.
@@ -28,8 +28,12 @@ All notable changes to GhostBackup are documented here.
 - Cloud downloads stream to disk with fsync before use.
 - The Dashboard shows the last run's folder status again.
 
+### Upgrade notes
+- Run the installer or `install.bat` again to update the VSS service ACLs with the `GhostBackup Users` group.
+- Cloud sync needs backup encryption to be on. Set an Object Lock rule on the bucket for provider-side immutability.
+
 ### Tests
-- 687 backend tests, 321 frontend tests, 17 VSS, 7 imaging helper and 11 recovery tool Rust tests.
+- 688 backend tests, 321 frontend tests, 17 VSS, 7 imaging helper and 11 recovery tool Rust tests.
 
 ## v3.4.3 — Auto Verify, Partial Restore and PDF Health Report
 
