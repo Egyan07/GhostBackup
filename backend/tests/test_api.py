@@ -611,6 +611,20 @@ class TestDashboard:
         assert "ssd_storage" in data
         assert "next_run" in data
 
+    def test_dashboard_includes_last_run_folder_summary(self, client):
+        import api as api_module
+        api_module._manifest.get_runs.return_value = [{"id": 7, "status": "success"}]
+        api_module._manifest.get_run.return_value = {
+            "id": 7,
+            "status": "success",
+            "folder_summary": {
+                "Accounts": {"status": "success", "files_transferred": 2}
+            },
+        }
+        r = client.get("/dashboard")
+        assert r.status_code == 200
+        assert r.json()["last_run"]["folder_summary"]["Accounts"]["files_transferred"] == 2
+
 
 class TestVssStatus:
     def test_vss_status_endpoint_returns_availability(self, client):

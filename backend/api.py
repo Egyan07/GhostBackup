@@ -1974,6 +1974,10 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
                     scheduler: BackupScheduler = Depends(get_scheduler)):
     runs = manifest.get_runs(limit=30)
     last = runs[0] if runs else None
+    if isinstance(last, dict) and last.get("id") is not None:
+        full_last = manifest.get_run(int(last["id"]))
+        if isinstance(full_last, dict):
+            last = full_last
     ssd  = get_ssd_status(cfg.ssd_path)
     last_verify = manifest.get_last_verify()
     if not isinstance(last_verify, dict):
