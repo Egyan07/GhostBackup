@@ -1,7 +1,7 @@
 {
   "name": "ghostbackup",
   "version": "3.4.3",
-  "description": "SharePoint daily auto-backup system",
+  "description": "Encrypted Windows backup, ransomware protection, recovery media and central console",
   "author": "Egyan07",
   "license": "MIT",
   "engines": {
