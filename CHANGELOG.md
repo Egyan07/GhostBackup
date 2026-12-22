@@ -26,6 +26,7 @@ All notable changes to GhostBackup are documented here.
 - Watcher ignores its own temporary files and triggers only on create, modify, delete and move events.
 - Offline copy blocks eject when the copied manifest fails verification.
 - Cloud downloads stream to disk with fsync before use.
+- The Dashboard shows the last run's folder status again.
 
 ### Tests
 - 687 backend tests, 321 frontend tests, 17 VSS, 7 imaging helper and 11 recovery tool Rust tests.

@@ -405,7 +405,10 @@ function OverviewPage({
           </button>
         </div>
         {data.agents.length === 0 ? (
-          <p className="gb-muted">No agents yet. Enroll a PC from its GhostBackup Settings page.</p>
+          <p className="gb-muted">
+            No agents yet. Create an enrollment code, then enroll a backup PC with the console URL
+            and the code.
+          </p>
         ) : (
           <div className="gb-table-wrap">
             <table className="gb-table">
