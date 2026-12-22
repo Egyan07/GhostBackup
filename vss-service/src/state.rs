@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use crate::protocol::Snapshot;
@@ -35,8 +36,7 @@ pub fn snapshots_dir() -> PathBuf {
 }
 
 pub fn pipe_name() -> String {
-    env::var("GHOSTBACKUP_VSS_PIPE")
-        .unwrap_or_else(|_| r"\\.\pipe\ghostbackup-vss-v1".to_string())
+    env::var("GHOSTBACKUP_VSS_PIPE").unwrap_or_else(|_| r"\\.\pipe\ghostbackup-vss-v1".to_string())
 }
 
 /// Load the tracked snapshots. A missing or damaged file is treated as empty
@@ -54,14 +54,22 @@ pub fn load_state() -> Vec<Snapshot> {
 pub fn save_state(snapshots: &[Snapshot]) -> Result<(), String> {
     let path = state_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not create state folder: {e}"))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create state folder: {e}"))?;
     }
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string(snapshots)
         .map_err(|e| format!("Could not encode snapshot state: {e}"))?;
-    fs::write(&tmp, text).map_err(|e| format!("Could not write snapshot state: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("Could not replace snapshot state: {e}"))?;
+    let mut file =
+        fs::File::create(&tmp).map_err(|e| format!("Could not write snapshot state: {e}"))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| format!("Could not write snapshot state: {e}"))?;
+    file.sync_all()
+        .map_err(|e| format!("Could not flush snapshot state: {e}"))?;
+    drop(file);
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Could not replace snapshot state: {e}")
+    })?;
     Ok(())
 }
 

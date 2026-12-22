@@ -15,8 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
-    ServiceType,
+    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_dispatcher;
@@ -35,7 +34,10 @@ fn main() {
             }
         }
         Some("console") => {
-            println!("GhostBackup VSS service listening on {}", state::pipe_name());
+            println!(
+                "GhostBackup VSS service listening on {}",
+                state::pipe_name()
+            );
             let stop = Arc::new(AtomicBool::new(false));
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -107,4 +109,3 @@ fn run_service() -> ServiceResult<()> {
 
     result.map_err(windows_service::Error::Winapi)
 }
-

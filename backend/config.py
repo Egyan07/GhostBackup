@@ -27,6 +27,7 @@ except ImportError:
     logger.info("Keyring not installed — using environment variables for secrets")
 
 CONFIG_PATH = Path(os.getenv("GHOSTBACKUP_CONFIG", "config/config.yaml"))
+CANARY_FILENAME = ".ghostbackup-canary"
 
 DEFAULTS: dict = {
     "ssd_path":           "",
@@ -66,6 +67,7 @@ DEFAULTS: dict = {
 
     "retention": {
         "daily_days":       365,
+        "all_versions_days": 30,
         "weekly_days":      2555,
         "compliance_years": 7,
         "guard_days":       7,
@@ -97,6 +99,30 @@ DEFAULTS: dict = {
         "path_style":        True,
         "allow_http":        False,
         "sync_after_backup": True,
+        "lock_days":         30,
+    },
+
+    "security": {
+        "ransomware_guard":     True,
+        "mass_change_guard":    True,
+        "ransom_extensions":    True,
+        "canary_files":         True,
+        "mass_change_percent":  30,
+        "mass_change_min_files": 25,
+    },
+
+    "offline": {
+        "enabled":    False,
+        "path":       "",
+        "auto_eject": True,
+    },
+
+    "console": {
+        "enabled":          False,
+        "url":              "",
+        "agent_name":       "",
+        "allow_http":       False,
+        "interval_seconds": 60,
     },
 
     "sources": [],
@@ -104,8 +130,9 @@ DEFAULTS: dict = {
     "circuit_breaker_threshold": 0.05,
 
     "watcher": {
-        "debounce_seconds": 15,
-        "cooldown_seconds": 120,
+        "enabled": True,
+        "debounce_seconds": 5,
+        "cooldown_seconds": 30,
     },
 }
 
@@ -276,6 +303,35 @@ class ConfigManager:
     def cloud_secret_access_key(self) -> str:
         return self._get_secret("cloud_secret_access_key", "GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY").strip()
 
+    # ── Central console agent ────────────────────────────────────────────────
+
+    @property
+    def console_enabled(self) -> bool:
+        return bool(self._data.get("console", {}).get("enabled", False))
+
+    @property
+    def console_url(self) -> str:
+        return str(self._data.get("console", {}).get("url", "") or "").strip()
+
+    @property
+    def console_agent_name(self) -> str:
+        return str(self._data.get("console", {}).get("agent_name", "") or "").strip()
+
+    @property
+    def console_allow_http(self) -> bool:
+        return bool(self._data.get("console", {}).get("allow_http", False))
+
+    @property
+    def console_interval_seconds(self) -> int:
+        value = self._data.get("console", {}).get("interval_seconds", 60)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 60
+        return max(15, min(3600, value))
+
+    @property
+    def console_agent_token(self) -> str:
+        return self._get_secret("console_agent_token", "GHOSTBACKUP_CONSOLE_AGENT_TOKEN").strip()
+
     @property
     def cloud_path_style(self) -> bool:
         return bool(self._data.get("cloud", {}).get("path_style", True))
@@ -287,6 +343,59 @@ class ConfigManager:
     @property
     def cloud_sync_after_backup(self) -> bool:
         return bool(self._data.get("cloud", {}).get("sync_after_backup", True))
+
+    @property
+    def cloud_lock_days(self) -> int:
+        value = self._data.get("cloud", {}).get("lock_days", 30)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 30
+        return max(0, min(3650, value))
+
+    # ── Security / ransomware guard ───────────────────────────────────────────
+
+    @property
+    def ransomware_guard_enabled(self) -> bool:
+        return bool(self._data.get("security", {}).get("ransomware_guard", True))
+
+    @property
+    def mass_change_guard_enabled(self) -> bool:
+        return bool(self._data.get("security", {}).get("mass_change_guard", True))
+
+    @property
+    def ransom_extensions_enabled(self) -> bool:
+        return bool(self._data.get("security", {}).get("ransom_extensions", True))
+
+    @property
+    def canary_files_enabled(self) -> bool:
+        return bool(self._data.get("security", {}).get("canary_files", True))
+
+    @property
+    def mass_change_percent(self) -> int:
+        value = self._data.get("security", {}).get("mass_change_percent", 30)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 30
+        return max(1, min(100, value))
+
+    @property
+    def mass_change_min_files(self) -> int:
+        value = self._data.get("security", {}).get("mass_change_min_files", 25)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 25
+        return max(1, min(100000, value))
+
+    # ── Offline removable drive copy ──────────────────────────────────────────
+
+    @property
+    def offline_enabled(self) -> bool:
+        return bool(self._data.get("offline", {}).get("enabled", False))
+
+    @property
+    def offline_path(self) -> str:
+        return str(self._data.get("offline", {}).get("path", "") or "").strip()
+
+    @property
+    def offline_auto_eject(self) -> bool:
+        return bool(self._data.get("offline", {}).get("auto_eject", True))
 
     # ── Sources ───────────────────────────────────────────────────────────────
 
@@ -420,6 +529,10 @@ class ConfigManager:
     # ── Watcher ───────────────────────────────────────────────────────────────
 
     @property
+    def watcher_enabled(self) -> bool:
+        return bool(self._data.get("watcher", {}).get("enabled", True))
+
+    @property
     def watcher_debounce_seconds(self) -> int:
         return self._data["watcher"]["debounce_seconds"]
 
@@ -432,6 +545,13 @@ class ConfigManager:
     @property
     def retention_daily_days(self) -> int:
         return self._data["retention"]["daily_days"]
+
+    @property
+    def retention_all_versions_days(self) -> int:
+        value = self._data.get("retention", {}).get("all_versions_days", 30)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 30
+        return max(1, value)
 
     @property
     def retention_weekly_days(self) -> int:
@@ -527,7 +647,7 @@ class ConfigManager:
                 isinstance(p, str) for p in updates["exclude_patterns"]
             ):
                 raise ValueError("exclude_patterns must be a list of strings")
-        for bool_key in ("cloud_enabled", "cloud_path_style", "cloud_allow_http", "cloud_sync_after_backup"):
+        for bool_key in ("cloud_enabled", "cloud_path_style", "cloud_allow_http", "cloud_sync_after_backup", "watcher_enabled"):
             if bool_key in updates and not isinstance(updates[bool_key], bool):
                 raise ValueError(f"{bool_key} must be true or false")
         for text_key in ("cloud_endpoint", "cloud_region", "cloud_bucket", "cloud_prefix", "cloud_access_key_id"):
@@ -549,6 +669,64 @@ class ConfigManager:
                 raise ValueError("cloud_prefix contains invalid path segments")
         if "cloud_bucket" in updates and any(ch.isspace() or ch in "/\\\x00" for ch in updates["cloud_bucket"]):
             raise ValueError("cloud_bucket contains invalid characters")
+        if "cloud_lock_days" in updates:
+            v = updates["cloud_lock_days"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (0 <= v <= 3650):
+                raise ValueError("cloud_lock_days must be an integer between 0 and 3650")
+        for bool_key in ("console_enabled", "console_allow_http"):
+            if bool_key in updates and not isinstance(updates[bool_key], bool):
+                raise ValueError(f"{bool_key} must be true or false")
+        for text_key in ("console_url", "console_agent_name"):
+            if text_key in updates and not isinstance(updates[text_key], str):
+                raise ValueError(f"{text_key} must be a string")
+        if "console_agent_name" in updates and len(updates["console_agent_name"].strip()) > 80:
+            raise ValueError("console_agent_name must be 80 characters or fewer")
+        if "console_url" in updates:
+            console_url = updates["console_url"].strip().rstrip("/")
+            if console_url:
+                if not re.match(r"^https?://", console_url, re.IGNORECASE):
+                    raise ValueError("console_url must start with https:// or http://")
+                allow_http = updates.get(
+                    "console_allow_http",
+                    self._data.get("console", {}).get("allow_http", False),
+                )
+                if console_url.lower().startswith("http://") and allow_http is not True:
+                    raise ValueError("console_url with http:// requires allow_http for local tests")
+            updates["console_url"] = console_url
+        if "console_interval_seconds" in updates:
+            v = updates["console_interval_seconds"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (15 <= v <= 3600):
+                raise ValueError("console_interval_seconds must be an integer between 15 and 3600")
+        for bool_key in (
+            "ransomware_guard", "mass_change_guard", "ransom_extensions",
+            "canary_files", "offline_enabled", "offline_auto_eject",
+        ):
+            if bool_key in updates and not isinstance(updates[bool_key], bool):
+                raise ValueError(f"{bool_key} must be true or false")
+        if "mass_change_percent" in updates:
+            v = updates["mass_change_percent"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 100):
+                raise ValueError("mass_change_percent must be an integer between 1 and 100")
+        if "mass_change_min_files" in updates:
+            v = updates["mass_change_min_files"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 100000):
+                raise ValueError("mass_change_min_files must be an integer between 1 and 100000")
+        if "offline_path" in updates:
+            v = updates["offline_path"]
+            if not isinstance(v, str):
+                raise ValueError("offline_path must be a string")
+            if v and ("\x00" in v or v.startswith(("http://", "https://"))):
+                raise ValueError("offline_path must be a local folder path, not a URL")
+            if v.strip() and not Path(v.strip()).is_absolute():
+                raise ValueError("offline_path must be an absolute folder path")
+        new_offline_enabled = updates.get(
+            "offline_enabled", self._data.get("offline", {}).get("enabled", False)
+        )
+        new_offline_path = updates.get(
+            "offline_path", self._data.get("offline", {}).get("path", "")
+        )
+        if new_offline_enabled is True and not str(new_offline_path or "").strip():
+            raise ValueError("offline_path is required when offline copy is enabled")
 
     def update(self, updates: dict) -> List[str]:
         """
@@ -571,6 +749,7 @@ class ConfigManager:
             # It is intentionally excluded here so the API cannot write a value
             # that would silently have no effect.
             "exclude_patterns":          ("backup",      "exclude_patterns"),
+            "watcher_enabled":           ("watcher",     "enabled"),
             "circuit_breaker_threshold": ("circuit_breaker_threshold",),
             "immutable_days":            ("retention",   "immutable_days"),
             "cloud_enabled":             ("cloud",       "enabled"),
@@ -582,6 +761,21 @@ class ConfigManager:
             "cloud_path_style":          ("cloud",       "path_style"),
             "cloud_allow_http":          ("cloud",       "allow_http"),
             "cloud_sync_after_backup":   ("cloud",       "sync_after_backup"),
+            "cloud_lock_days":           ("cloud",       "lock_days"),
+            "ransomware_guard":          ("security",    "ransomware_guard"),
+            "mass_change_guard":         ("security",    "mass_change_guard"),
+            "ransom_extensions":         ("security",    "ransom_extensions"),
+            "canary_files":              ("security",    "canary_files"),
+            "mass_change_percent":       ("security",    "mass_change_percent"),
+            "mass_change_min_files":     ("security",    "mass_change_min_files"),
+            "offline_enabled":           ("offline",     "enabled"),
+            "offline_path":              ("offline",     "path"),
+            "offline_auto_eject":        ("offline",     "auto_eject"),
+            "console_enabled":           ("console",     "enabled"),
+            "console_url":               ("console",     "url"),
+            "console_agent_name":        ("console",     "agent_name"),
+            "console_allow_http":        ("console",     "allow_http"),
+            "console_interval_seconds":  ("console",     "interval_seconds"),
         }
         ignored = []
         for key, val in updates.items():
@@ -614,6 +808,7 @@ class ConfigManager:
         """
         new_guard  = retention.get("guard_days",  self.retention_guard_days)
         new_daily  = retention.get("daily_days",  self.retention_daily_days)
+        new_versions = retention.get("all_versions_days", self.retention_all_versions_days)
         new_weekly = retention.get("weekly_days", self.retention_weekly_days)
         new_auto   = retention.get("auto_prune")
         if new_auto is None:
@@ -621,6 +816,8 @@ class ConfigManager:
 
         if new_guard < 7:
             raise ValueError("guard_days cannot be less than 7")
+        if new_versions < 1 or new_versions > new_daily:
+            raise ValueError("all_versions_days must be between 1 and daily_days")
         if new_weekly < self.compliance_min_days:
             raise ValueError(
                 f"weekly_days ({new_weekly}) cannot be less than the compliance minimum "
@@ -632,12 +829,14 @@ class ConfigManager:
 
         old = {
             "daily_days":  self.retention_daily_days,
+            "all_versions_days": self.retention_all_versions_days,
             "weekly_days": self.retention_weekly_days,
             "guard_days":  self.retention_guard_days,
             "auto_prune":  self.retention_auto_prune,
         }
         _deep_merge(self._data["retention"], {
             "daily_days":  new_daily,
+            "all_versions_days": new_versions,
             "weekly_days": new_weekly,
             "guard_days":  new_guard,
             "auto_prune":  bool(new_auto),

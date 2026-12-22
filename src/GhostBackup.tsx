@@ -5,6 +5,9 @@ import LiveRun from "./pages/LiveRun";
 import LogsViewer from "./pages/LogsViewer";
 import BackupConfig from "./pages/BackupConfig";
 import RestoreUI from "./pages/RestoreUI";
+import VersionHistory from "./pages/VersionHistory";
+import Images from "./pages/Images";
+import RecoveryMedia from "./pages/RecoveryMedia";
 import Settings from "./pages/Settings";
 import api from "./api-client";
 import Icon, { LogoMark, type IconName } from "./components/Icon";
@@ -24,6 +27,9 @@ const NAV: NavEntry[] = [
   { id: "logs", label: "Logs", icon: "logs", sec: "Monitor" },
   { id: "config", label: "Backup Config", icon: "config", sec: "Configure" },
   { id: "restore", label: "Restore", icon: "restore", sec: "Configure" },
+  { id: "history", label: "Version History", icon: "history", sec: "Configure" },
+  { id: "images", label: "Full Images", icon: "drive", sec: "Configure" },
+  { id: "recovery", label: "Recovery Media", icon: "shield", sec: "Configure" },
   { id: "settings", label: "Settings", icon: "settings", sec: "Configure" },
 ];
 
@@ -33,6 +39,9 @@ const PAGE_TITLES: Record<string, string> = {
   logs: "Logs & History",
   config: "Backup Config",
   restore: "Restore",
+  history: "Version History",
+  images: "Full Disk Images",
+  recovery: "Recovery Media",
   settings: "Settings",
 };
 
@@ -42,6 +51,9 @@ const PAGES: Record<string, ComponentType> = {
   logs: LogsViewer,
   config: BackupConfig,
   restore: RestoreUI,
+  history: VersionHistory,
+  images: Images,
+  recovery: RecoveryMedia,
   settings: Settings,
 };
 

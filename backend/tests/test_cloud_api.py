@@ -160,6 +160,10 @@ def client(cloud_env, monkeypatch):
             "syncing": False, "started_at": None, "last_sync": None,
             "last_result": None, "last_error": None,
         })
+        api_module._offline_state.update({
+            "copying": False, "started_at": None, "last_copy": None,
+            "last_result": None, "last_error": None,
+        })
         api_module._restore_active = False
         with TestClient(api_module.app, raise_server_exceptions=True) as c:
             c._api = api_module
@@ -203,6 +207,16 @@ class TestCloudStatusAndSettings:
     def test_patch_settings_rejects_invalid_endpoint(self, client):
         r = client.patch("/settings/cloud", json={"endpoint": "ftp://bad"})
         assert r.status_code == 400
+
+    def test_patch_settings_saves_lock_days(self, client):
+        r = client.patch("/settings/cloud", json={"lock_days": 45})
+        assert r.status_code == 200
+        assert r.json()["cloud"]["lock_days"] == 45
+        assert client.env.cfg.cloud_lock_days == 45
+        bad = client.patch("/settings/cloud", json={"lock_days": -1})
+        assert bad.status_code == 400
+        too_big = client.patch("/settings/cloud", json={"lock_days": 4000})
+        assert too_big.status_code == 400
 
     def test_patch_settings_reports_keyring_failure(self, client, monkeypatch):
         monkeypatch.setattr(ConfigManager, "save_secret", staticmethod(lambda n, v: False))

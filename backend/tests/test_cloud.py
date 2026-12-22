@@ -1,5 +1,6 @@
 """Tests for S3-compatible cloud sync and direct cloud restore."""
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,6 +206,35 @@ class TestCloudSync:
             if key.startswith(("ghostbackup/chunks/", "ghostbackup/files/")):
                 assert b"accounting data" not in blob
 
+    def test_sync_streams_large_file_via_multipart_and_restores(
+        self, env_factory, s3, tmp_path
+    ):
+        env = env_factory(dedup=False)
+        data = os.urandom(9 * 1024 * 1024)
+        _write_source(env, "large.bin", data)
+        _backup(env)
+
+        result = CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+        assert result["uploaded_files"] == 1
+        remote_key = next(
+            key
+            for key in s3.objects
+            if key.startswith("ghostbackup/files/") and key.endswith(".bin")
+        )
+        assert len(s3.objects[remote_key]) > 8 * 1024 * 1024
+        assert any(
+            req["method"] == "POST" and "uploads" in req["path"]
+            for req in s3.requests
+        )
+        assert s3.multipart == {}
+
+        cloud = CloudSyncer(env.cfg, env.manifest, env.syncer)
+        files = cloud.get_files(1)
+        dest = tmp_path / "cloud-restore"
+        restored = cloud.restore_files(files, str(dest))
+        assert restored["restored"] == 1
+        assert (dest / "large.bin").read_bytes() == data
+
     def test_sync_is_incremental_and_prunes_stale_objects(self, env_factory, s3):
         env = env_factory()
         _write_source(env, "client.txt", b"same content " * 1000)
@@ -220,7 +250,9 @@ class TestCloudSync:
         assert second["uploaded_manifest"] is True
         assert second["deleted"] == 0
 
-        # Remove one local backup file as prune would; cloud sync drops it.
+        # Remove one local backup file as prune would; with the lock off, cloud
+        # sync drops it.
+        env.cfg.update({"cloud_lock_days": 0})
         rows = env.manifest.get_files(1)
         removed_row = next(r for r in rows if r["name"] == "other.txt")
         Path(removed_row["backup_path"]).unlink()
@@ -228,9 +260,39 @@ class TestCloudSync:
         assert f"ghostbackup/{stale_key}" in s3.objects
         third = CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
         assert third["deleted"] >= 1
+        assert third["locked_kept"] == 0
         assert f"ghostbackup/{stale_key}" not in s3.objects
         cloud = CloudSyncer(env.cfg, env.manifest, env.syncer)
         assert [f["name"] for f in cloud.get_files(1)] == ["client.txt"]
+
+    def test_sync_keeps_deleted_object_until_lock_window_ends(self, env_factory, s3):
+        import time
+
+        env = env_factory()
+        _write_source(env, "client.txt", b"same content " * 1000)
+        _write_source(env, "other.txt", b"other content " * 1000)
+        _backup(env)
+        CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+
+        rows = env.manifest.get_files(1)
+        removed_row = next(r for r in rows if r["name"] == "other.txt")
+        Path(removed_row["backup_path"]).unlink()
+        stale_key = f"ghostbackup/files/run_1/{removed_row['id']}.json"
+        assert stale_key in s3.objects
+
+        locked = CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+        assert locked["deleted"] == 0
+        assert locked["locked_kept"] >= 1
+        assert stale_key in s3.objects
+
+        # Once the object is older than the 30-day lock, the next sync removes it.
+        old = time.time() - 31 * 86400
+        for key in list(s3.timestamps):
+            if key.startswith("ghostbackup/"):
+                s3.set_object_time(key, old)
+        cleared = CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+        assert cleared["deleted"] >= 1
+        assert stale_key not in s3.objects
 
     def test_sync_requires_encryption(self, env_factory, s3):
         env = env_factory(encryption=False, dedup=False)
@@ -263,6 +325,15 @@ class TestCloudSync:
         cloud = CloudSyncer(env.cfg, env.manifest, env.syncer)
         with pytest.raises(CloudError, match="not found"):
             cloud.list_runs()
+
+    def test_sync_blocked_when_ransomware_paused(self, env_factory, s3):
+        env = env_factory()
+        _write_source(env, "client.txt", b"data " * 100)
+        _backup(env)
+        env.manifest.set_security_state("ransomware_pause", {"paused": True})
+        with pytest.raises(CloudError, match="paused"):
+            CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+        assert s3.objects == {}
 
 
 class TestCloudRestore:

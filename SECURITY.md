@@ -46,13 +46,54 @@ The following are considered valid security issues:
 
 The `GhostBackupVSS` service runs as LocalSystem because Windows needs that right
 to create Volume Shadow Copies. It only accepts local named-pipe requests that
-carry a random token from `%ProgramData%\GhostBackup\vss.token`. Local users can
-read the token so the desktop app works without an administrator prompt. Files
-inside a snapshot keep their original Windows permissions.
+carry a random token from `%ProgramData%\GhostBackup\vss.token`. The installer
+creates the local group `GhostBackup Users`, adds the current user, and grants
+that group read access to the token and the snapshot folder. The service state
+and data folders are restricted to SYSTEM and Administrators. Local users who
+are not in the group cannot call the service. Files inside a snapshot keep
+their original Windows permissions.
 
 ## Chunk Store (Deduplication and Compression)
 
 Deduplicated backups store content-defined chunks under `.ghostbackup/chunks` on each backup SSD. Chunks are compressed with zstd, then encrypted with AES-256-GCM using the same derived key as whole-file backups. Chunk file names are SHA-256 hashes of the plaintext chunks. Each chunk folder is separated by key fingerprint, so a key change does not reuse chunks encrypted with the old key. The small recipe files next to the backup paths contain only chunk hashes, sizes and key fingerprints, not file content. Chunk files and recipes keep the same SSD access permissions as whole-file backups.
+
+## Ransomware Guard and Offline Copy
+
+Pause state and canary records live in the local manifest database. The guard
+runs in the Rust storage engine and checks mass changes, ransom file extensions
+and canary files before a run commits new backup data. When a check hits, backup
+runs and cloud sync stay paused until an operator resumes them in Settings.
+
+The offline drive copy verifies each copied file with SHA-256. Encrypted
+manifest snapshots use the same AES-256-GCM key stream as the backups and carry
+the `GBENC1` header. The app verifies the manifest before it ejects the drive.
+
+## Full Disk Images and Recovery Media
+
+The `ghostbackup-imaging` helper runs elevated for one job. It accepts loopback
+TCP requests with a random one-time token, compares the token in constant time,
+caps the request line at 64 KB, rejects zero-size targets, and refuses to write
+to the disk that holds Windows. Image data is split into content-defined chunks,
+compressed, and encrypted in the normal chunk store.
+
+The Windows PE build runs elevated, rejects empty recovery tool files, verifies
+the tool SHA-256 before use, rejects the system drive as a USB target, and
+checks that the ISO and USB output exist before it reports success. The
+standalone recovery tool verifies every chunk hash before it writes a disk.
+
+## Central Console
+
+The console is a separate FastAPI service. It stores local accounts with Admin,
+Operator and Viewer roles, rate-limits login and enrollment, encrypts SMTP
+secrets with a Fernet key, validates its session cookies, and writes an audit
+log. The first-run setup token file is owner-only (mode 0600). Agent tokens are
+stored as hashes and can be rotated by an admin; the new token is shown once.
+Heartbeats carry summary status only, not file names or file content.
+
+`trust_proxy` is off by default. `X-Forwarded-For` is used for rate limits and
+audit logs only when the console runs behind a trusted reverse proxy such as
+the bundled Caddy container. The console has no MFA, SSO, multi-tenant or
+high-availability support.
 
 The following are **out of scope**:
 

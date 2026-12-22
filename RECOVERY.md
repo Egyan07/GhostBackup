@@ -159,6 +159,23 @@ Keep a printed copy alongside your offsite backup drive.
 
 ---
 
+## 7. Bare-Metal Restore from a Full Disk Image
+
+Use this when Windows will not start and you need to restore a whole disk.
+
+**What you need:** a GhostBackup recovery USB or ISO, the backup drive that holds the encrypted `.ghostbackup` store, and the encryption key.
+
+1. Plug the recovery USB into the target PC and boot from it. If the PC still boots from the internal disk, change the boot order in BIOS or UEFI.
+2. Attach the backup drive.
+3. Start `ghostbackup-recovery.exe` from the WinPE command prompt. Run it without arguments for the guided prompt. `--list` lists images in the store, and `--list-disks` lists physical disks.
+4. Pick the store folder, the image number, and the target disk. Type the disk number again to confirm. The restore erases the whole target disk.
+5. Type the encryption key when asked. Every chunk hash is checked before it is written.
+6. When the restore finishes, remove the recovery USB and backup drive, then boot the PC.
+
+If Windows still starts, use **Full Images** in the app instead and restore to a disk or to a VHDX file.
+
+---
+
 ## Prevention Checklist
 
 - [ ] Encryption key stored in a password manager

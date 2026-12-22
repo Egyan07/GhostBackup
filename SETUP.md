@@ -7,7 +7,7 @@ Complete setup from scratch on the dedicated backup laptop.
 - Windows 10 or 11
 - Python 3.10 or later — [python.org](https://www.python.org/downloads/) *(tick "Add Python to PATH" during install)*
 - Node.js 22 or later — [nodejs.org](https://nodejs.org/)
-- Rust (for the VSS open-file snapshot service and the deduplication/compression storage engine) — [rustup.rs](https://rustup.rs). Without Rust the app runs, but open-file snapshots are off and backups fall back to whole-file copies.
+- Rust (for the VSS open-file snapshot service, the deduplication/compression storage engine, the imaging helper and the recovery tool) — [rustup.rs](https://rustup.rs). Without Rust the app runs, but open-file snapshots, deduplication, full disk images and recovery media are off.
 
 Verify the tools are installed before proceeding:
 
@@ -41,7 +41,7 @@ The installer will:
 2. Create a Python virtual environment (`.venv`)
 3. Install all Python packages from `backend/requirements.txt`
 4. Install all Node packages via `npm install --legacy-peer-deps`
-5. Build the Rust helpers: the VSS snapshot service and the deduplication/compression storage engine. If Rust is missing, both features are skipped and backups use whole-file copies.
+5. Build the Rust helpers: the VSS snapshot service, the imaging helper, the recovery tool and the deduplication/compression storage engine. It also installs the VSS service (Windows asks for administrator rights). If Rust is missing, those features are skipped and backups use whole-file copies.
 6. Ask you for:
    - The **source folder** to back up (your SharePoint-synced folder)
    - The **primary SSD drive path** (e.g. `D:\GhostBackup`)
@@ -175,6 +175,53 @@ Applies to both Option A and B:
 
 ---
 
+## Optional Features
+
+### Ransomware guard and offline copy
+
+The ransomware guard is on by default. To change it, open **Settings → Ransomware protection & offline copy**. The offline drive copy is off by default: turn it on, set the folder on the removable drive, and save. After each successful run, the app copies the encrypted store, verifies the manifest, and ejects the drive.
+
+### Full disk images
+
+This needs the imaging helper that `install.bat` or `npm run build:imaging` builds. Open **Full Images**, pick a physical disk, and start. Approve the Windows administrator prompt. You can restore an image to a disk or to a VHDX file later. The helper refuses the disk that holds Windows.
+
+### Recovery media
+
+This needs the Windows ADK and the WinPE add-on on the build PC. Download them from [Microsoft](https://learn.microsoft.com/windows-hardware/manufacture/desktop/winpe-install-on-a-running-pc?view=windows-11). Build the recovery tool with `npm run build:recovery`. Open **Recovery Media**, choose ISO, USB or both, confirm the target drive letter, and start. Approve the administrator prompt. The build checks the recovery tool hash, rejects the system drive as a USB target, and reports the ISO SHA-256.
+
+---
+
+## Central Console
+
+The central console is a separate web app. It collects summary status, run history and alerts from several backup PCs. It does not copy files or start remote runs. Roles are Admin, Operator and Viewer.
+
+### Option A: Docker Compose (Linux server)
+
+1. Copy `console.env.example` to `console.env`.
+2. Set `GHOSTBACKUP_CONSOLE_DOMAIN`, a strong `GHOSTBACKUP_POSTGRES_PASSWORD`, a `GHOSTBACKUP_CONSOLE_SECRET_KEY`, and `GHOSTBACKUP_CONSOLE_SETUP_TOKEN` in `console.env`. The example file shows how to generate the key and token.
+3. Point the console DNS name at the server, with ports 80 and 443 open.
+4. Run:
+   ```
+   docker compose --env-file console.env up -d --build
+   ```
+5. Open `https://<your-domain>` and use the setup token to create the first admin.
+
+Caddy is the only public listener and adds HTTPS. Keep `GHOSTBACKUP_CONSOLE_TRUST_PROXY=1` only when the console runs behind the bundled Caddy proxy.
+
+### Option B: Windows service
+
+1. Copy `backend/config/console.yaml.example` to `backend/config/console.yaml` and set `database_url`, `secret_key`, and `setup_token`.
+2. In an elevated PowerShell, run `scripts/install-console-service.ps1`. Use `scripts/uninstall-console-service.ps1` to remove it.
+3. Build the console UI with `npm run build:console` if `console-dist` is missing.
+
+### Connect a backup PC
+
+1. Sign in to the console as an admin, open **Enrollment codes**, and create a code.
+2. On the backup PC, call `POST /console/enroll` on the local backend with the console URL, a name for the PC, and the code. Use the API key from the running app. Leave `allow_http` off for an HTTPS console.
+3. The PC sends a summary heartbeat every `console.interval_seconds` (60 by default). You can test the link with `POST /console/sync`.
+
+---
+
 ## Running Tests
 
 **Python backend:**
@@ -188,6 +235,14 @@ pytest backend/tests/ -v
 
 ```
 npm test
+```
+
+**Rust helpers:**
+
+```
+cargo test --manifest-path vss-service/Cargo.toml
+cargo test --manifest-path imaging-helper/Cargo.toml
+cargo test --manifest-path recovery-tool/Cargo.toml
 ```
 
 ---

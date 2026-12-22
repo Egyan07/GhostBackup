@@ -1,0 +1,20 @@
+[package]
+name = "ghostbackup-recovery"
+version = "0.1.0"
+edition = "2021"
+description = "Offline GhostBackup full image restore tool for Windows PE and Linux recovery media"
+license = "MIT"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+hkdf = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zstd = "0.13"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

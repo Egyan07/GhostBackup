@@ -1,0 +1,62 @@
+# Production deployment for the GhostBackup Central Console:
+# PostgreSQL + console service + Caddy automatic HTTPS.
+#
+# 1. Copy console.env.example to console.env and set strong values.
+# 2. Point the console DNS name at this server, with ports 80 and 443 open.
+# 3. Run: docker compose --env-file console.env up -d --build
+#
+# The console is not published directly. Caddy is the only public listener.
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ghostbackup
+      POSTGRES_USER: ghostbackup
+      POSTGRES_PASSWORD: ${GHOSTBACKUP_POSTGRES_PASSWORD:?Set GHOSTBACKUP_POSTGRES_PASSWORD in console.env}
+    volumes:
+      - console-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ghostbackup -d ghostbackup"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  console:
+    build:
+      context: .
+      dockerfile: Dockerfile.console
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GHOSTBACKUP_CONSOLE_DATABASE_URL: postgresql+psycopg://ghostbackup:${GHOSTBACKUP_POSTGRES_PASSWORD}@db:5432/ghostbackup
+      GHOSTBACKUP_CONSOLE_SECRET_KEY: ${GHOSTBACKUP_CONSOLE_SECRET_KEY:?Set GHOSTBACKUP_CONSOLE_SECRET_KEY in console.env}
+      GHOSTBACKUP_CONSOLE_SETUP_TOKEN: ${GHOSTBACKUP_CONSOLE_SETUP_TOKEN:?Set GHOSTBACKUP_CONSOLE_SETUP_TOKEN in console.env}
+      GHOSTBACKUP_CONSOLE_HOST: 0.0.0.0
+      GHOSTBACKUP_CONSOLE_PORT: 8780
+      GHOSTBACKUP_CONSOLE_TRUST_PROXY: "1"
+    expose:
+      - "8780"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - console
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      GHOSTBACKUP_CONSOLE_DOMAIN: ${GHOSTBACKUP_CONSOLE_DOMAIN:?Set GHOSTBACKUP_CONSOLE_DOMAIN in console.env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  console-db-data:
+  caddy-data:
+  caddy-config:

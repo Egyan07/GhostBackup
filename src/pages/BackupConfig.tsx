@@ -168,6 +168,7 @@ export default function BackupConfig() {
       path_style: c.path_style ?? true,
       allow_http: c.allow_http ?? false,
       sync_after_backup: c.sync_after_backup ?? true,
+      lock_days: c.lock_days ?? 30,
       ...(cloudSecret.trim() ? { secret_access_key: cloudSecret.trim() } : {}),
     };
   };
@@ -337,8 +338,9 @@ export default function BackupConfig() {
     if (cloud.last_sync) {
       const r = cloud.last_result;
       const when = cloud.last_sync.slice(0, 19).replace("T", " ");
+      const locked = r?.locked_kept ? `, ${r.locked_kept} kept by lock` : "";
       const counts = r
-        ? ` · ${r.uploaded_files} files, ${r.uploaded_chunks} chunks uploaded, ${r.deleted} removed`
+        ? ` · ${r.uploaded_files} files, ${r.uploaded_chunks} chunks uploaded, ${r.deleted} removed${locked}`
         : "";
       return `Last synced ${when}${counts}`;
     }
@@ -665,6 +667,26 @@ export default function BackupConfig() {
               onChange={(e) => setCloudSecret(e.target.value)}
             />
           </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="cloud-lock-days">
+              Keep deleted cloud copies (days)
+            </label>
+            <input
+              id="cloud-lock-days"
+              className="fi mono"
+              type="number"
+              min={0}
+              max={3650}
+              value={cfg.cloud?.lock_days ?? 30}
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, cloud: { ...c.cloud, lock_days: +e.target.value } } : c))
+              }
+            />
+          </div>
+        </div>
+        <div className="text-xs text-tertiary mt-8">
+          Cloud sync will not delete objects uploaded within this window. 0 turns the lock off. The
+          offline drive copy gives stronger protection.
         </div>
         <div className="flex items-center gap-12 mt-12">
           <label className="toggle">

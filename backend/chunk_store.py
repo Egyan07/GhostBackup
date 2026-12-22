@@ -135,24 +135,27 @@ def _temp_path(dest: Path) -> Path:
     return dest.with_name(f"{dest.name}.{os.getpid()}.{threading.get_ident()}.ghosttmp")
 
 
-def write_recipe(dest: Path, recipe: dict, secondary_dest: Optional[Path] = None) -> None:
-    payload = json.dumps(recipe, separators=(",", ":"), sort_keys=True).encode("utf-8")
-    dest.parent.mkdir(parents=True, exist_ok=True)
+def _write_atomic(dest: Path, payload: bytes) -> None:
+    """Flush bytes to disk, then replace the destination atomically."""
     tmp = _temp_path(dest)
     try:
-        tmp.write_bytes(payload)
+        with open(tmp, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
         tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_recipe(dest: Path, recipe: dict, secondary_dest: Optional[Path] = None) -> None:
+    payload = json.dumps(recipe, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(dest, payload)
     if secondary_dest is not None:
         try:
             secondary_dest.parent.mkdir(parents=True, exist_ok=True)
-            sec_tmp = _temp_path(secondary_dest)
-            try:
-                sec_tmp.write_bytes(payload)
-                sec_tmp.replace(secondary_dest)
-            finally:
-                sec_tmp.unlink(missing_ok=True)
+            _write_atomic(secondary_dest, payload)
         except OSError as exc:
             logger.warning(f"Secondary SSD recipe copy failed for {dest.name}: {exc}")
 
@@ -242,12 +245,7 @@ class ChunkStore:
             return
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _temp_path(target)
-            try:
-                tmp.write_bytes(source.read_bytes())
-                tmp.replace(target)
-            finally:
-                tmp.unlink(missing_ok=True)
+            _write_atomic(target, source.read_bytes())
         except OSError as exc:
             logger.warning(f"Secondary SSD chunk copy failed for {hash_hex[:8]}…: {exc}")
 
@@ -298,23 +296,13 @@ class ChunkStore:
         roots = self._roots()
         primary = roots[0] / chunk_rel_path(hash_hex, fp)
         primary.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _temp_path(primary)
-        try:
-            tmp.write_bytes(blob)
-            tmp.replace(primary)
-        finally:
-            tmp.unlink(missing_ok=True)
+        _write_atomic(primary, blob)
 
         for mirror_root in roots[1:]:
             try:
                 mirror = mirror_root / chunk_rel_path(hash_hex, fp)
                 mirror.parent.mkdir(parents=True, exist_ok=True)
-                mirror_tmp = _temp_path(mirror)
-                try:
-                    mirror_tmp.write_bytes(blob)
-                    mirror_tmp.replace(mirror)
-                finally:
-                    mirror_tmp.unlink(missing_ok=True)
+                _write_atomic(mirror, blob)
             except OSError as exc:
                 logger.warning(f"Secondary SSD chunk copy failed for {hash_hex[:8]}…: {exc}")
 

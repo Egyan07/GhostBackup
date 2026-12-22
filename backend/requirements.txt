@@ -36,3 +36,8 @@ httpx==0.27.2          # required by FastAPI TestClient
 
 # Type checking
 mypy==1.13.0
+
+# Central console (PostgreSQL in production; SQLite for local tests)
+SQLAlchemy>=2.0,<3
+alembic>=1.13,<2
+psycopg[binary]>=3.2,<4

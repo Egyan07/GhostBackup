@@ -42,12 +42,27 @@ from cloud import (
     cloud_status,
 )
 from config import ConfigManager
+import images as images_mod
+import recovery_media as recovery_media_mod
 from manifest import ManifestDB
+from ransomware import (
+    activate_pause,
+    check_source_canaries,
+    copy_to_offline,
+    evaluate_source_guard,
+    is_backups_paused,
+    offline_status,
+    pause_alert_body,
+    resume_backups,
+    security_status,
+)
 from reporter import Reporter, AlertLevel, build_health_report_html
 from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
 from vss import ShadowSession, cleanup_stale_snapshots, vss_status
+import console_agent
+import snapshots
 from errors import raise_gb
 
 logging.basicConfig(
@@ -75,6 +90,38 @@ _cloud_state: dict[str, Any] = {
     "last_error": None,
 }
 _cloud_state_lock: threading.Lock = threading.Lock()
+_offline_state: dict[str, Any] = {
+    "copying": False,
+    "started_at": None,
+    "last_copy": None,
+    "last_result": None,
+    "last_error": None,
+}
+_offline_state_lock: threading.Lock = threading.Lock()
+_image_state: dict[str, Any] = {
+    "running": False,
+    "image_id": None,
+    "phase": None,
+    "bytes_done": 0,
+    "bytes_total": 0,
+    "started_at": None,
+    "last_result": None,
+    "last_error": None,
+}
+_image_state_lock: threading.Lock = threading.Lock()
+_media_state: dict[str, Any] = {
+    "running": False,
+    "mode": None,
+    "drive_letter": None,
+    "iso_path": None,
+    "phase": None,
+    "started_at": None,
+    "finished_at": None,
+    "last_result": None,
+    "last_error": None,
+    "log_path": None,
+}
+_media_state_lock: threading.Lock = threading.Lock()
 
 
 def _get_active_run_snapshot() -> Optional[dict]:
@@ -191,7 +238,7 @@ async def lifespan(app: FastAPI):
 
     loop = asyncio.get_running_loop()
     _watcher = FileWatcher(_config, run_backup_job, loop)
-    if _config.get_enabled_sources():
+    if _config.get_enabled_sources() and _config.watcher_enabled:
         try:
             _watcher.start()
         except Exception as e:
@@ -243,6 +290,32 @@ async def lifespan(app: FastAPI):
 
     ssd_poll_task = asyncio.create_task(_poll_ssd_health())
 
+    # ── Background central console heartbeat ─────────────────────────────────
+    _console_stop = asyncio.Event()
+
+    async def _console_heartbeat_loop() -> None:
+        while not _console_stop.is_set():
+            interval = 60
+            try:
+                active_cfg = _config
+                if active_cfg is not None:
+                    enabled = getattr(active_cfg, "console_enabled", False)
+                    token = getattr(active_cfg, "console_agent_token", "")
+                    interval = int(getattr(active_cfg, "console_interval_seconds", 60) or 60)
+                    interval = max(15, min(3600, interval))
+                    if enabled is True and isinstance(token, str) and token and _manifest:
+                        await asyncio.to_thread(
+                            console_agent.send_heartbeat, active_cfg, _manifest, _syncer
+                        )
+            except Exception as console_err:
+                logger.debug(f"Console heartbeat failed: {console_err}")
+            try:
+                await asyncio.wait_for(_console_stop.wait(), timeout=interval)
+            except (asyncio.TimeoutError, TimeoutError):
+                pass
+
+    console_heartbeat_task = asyncio.create_task(_console_heartbeat_loop())
+
     yield
 
     _ssd_poll_stop.set()
@@ -250,6 +323,12 @@ async def lifespan(app: FastAPI):
     try:
         await ssd_poll_task
     except asyncio.CancelledError:
+        pass
+    _console_stop.set()
+    console_heartbeat_task.cancel()
+    try:
+        await console_heartbeat_task
+    except (asyncio.CancelledError, Exception):
         pass
 
     logger.info("GhostBackup API shutting down…")
@@ -329,6 +408,21 @@ class RestoreRequest(BaseModel):
     use_original_path: bool = False
 
 
+class ConsoleEnrollRequest(BaseModel):
+    url: str
+    agent_name: str
+    code: str
+    allow_http: bool = False
+
+
+class ConsoleSettingsRequest(BaseModel):
+    console_enabled: Optional[bool] = None
+    console_url: Optional[str] = None
+    console_agent_name: Optional[str] = None
+    console_allow_http: Optional[bool] = None
+    console_interval_seconds: Optional[int] = None
+
+
 class ConfigUpdateRequest(BaseModel):
     ssd_path:                  Optional[str]       = None
     secondary_ssd_path:        Optional[str]       = None
@@ -356,6 +450,37 @@ class CloudSettingsRequest(BaseModel):
     path_style:         Optional[bool] = None
     allow_http:         Optional[bool] = None
     sync_after_backup:  Optional[bool] = None
+    lock_days:          Optional[int]  = None
+
+
+class SecuritySettingsRequest(BaseModel):
+    ransomware_guard:      Optional[bool] = None
+    mass_change_guard:     Optional[bool] = None
+    ransom_extensions:     Optional[bool] = None
+    canary_files:          Optional[bool] = None
+    mass_change_percent:   Optional[int]  = None
+    mass_change_min_files: Optional[int]  = None
+    offline_enabled:       Optional[bool] = None
+    offline_path:          Optional[str]  = None
+    offline_auto_eject:    Optional[bool] = None
+
+
+class ImageCreateRequest(BaseModel):
+    source_disk: Optional[int] = None
+
+
+class ImageRestoreRequest(BaseModel):
+    mode: str = "disk"
+    disk: Optional[int] = None
+    confirm_disk: Optional[int] = None
+    path: Optional[str] = None
+
+
+class RecoveryMediaRequest(BaseModel):
+    mode: str = "both"
+    drive_letter: Optional[str] = None
+    confirm_letter: Optional[str] = None
+    iso_path: Optional[str] = None
 
 
 class CloudRestoreRequest(BaseModel):
@@ -391,6 +516,7 @@ class SmtpUpdateRequest(BaseModel):
 class RetentionUpdateRequest(BaseModel):
     daily_days:  int
     weekly_days: int
+    all_versions_days: Optional[int] = None
     guard_days:  int = 7
     auto_prune:  Optional[bool] = None
 
@@ -445,6 +571,407 @@ def _run_cloud_sync_job(
             _cloud_state["syncing"] = False
 
 
+def _offline_status_payload(
+    cfg: Optional[ConfigManager] = None,
+) -> dict:
+    active_cfg = cfg or _config
+    if active_cfg is None:
+        raise HTTPException(500, "Config not initialised")
+    payload = offline_status(active_cfg)
+    with _offline_state_lock:
+        payload["copying"] = bool(_offline_state["copying"])
+        payload["started_at"] = _offline_state["started_at"]
+        payload["last_copy"] = _offline_state["last_copy"]
+        payload["last_result"] = _offline_state["last_result"]
+        payload["last_error"] = _offline_state["last_error"]
+    return payload
+
+
+def _security_status_payload(
+    cfg: Optional[ConfigManager] = None,
+    manifest: Optional[ManifestDB] = None,
+) -> dict:
+    active_cfg = cfg or _config
+    if active_cfg is None:
+        raise HTTPException(500, "Config not initialised")
+    active_manifest = manifest if manifest is not None else _manifest
+    payload = security_status(active_cfg, active_manifest)
+    payload["offline"] = _offline_status_payload(active_cfg)
+    return payload
+
+
+def _claim_offline_copy() -> bool:
+    with _offline_state_lock:
+        if _offline_state["copying"]:
+            return False
+        _offline_state["copying"] = True
+        _offline_state["started_at"] = datetime.now(timezone.utc).isoformat()
+        _offline_state["last_error"] = None
+        return True
+
+
+def _run_offline_copy_job(
+    cfg: ConfigManager,
+    manifest: ManifestDB,
+    reporter: Optional[Reporter] = None,
+) -> None:
+    try:
+        result = copy_to_offline(cfg, manifest)
+        with _offline_state_lock:
+            _offline_state["last_result"] = result
+            _offline_state["last_copy"] = (
+                result.get("copied_at") or datetime.now(timezone.utc).isoformat()
+            )
+            _offline_state["last_error"] = None
+        logger.info(f"Offline copy complete — {result}")
+    except Exception as exc:
+        with _offline_state_lock:
+            _offline_state["last_error"] = str(exc)
+        logger.error(f"Offline copy failed: {exc}")
+        if reporter is not None:
+            try:
+                reporter.alerts.add("error", "Offline copy failed", str(exc))
+            except Exception:
+                pass
+    finally:
+        with _offline_state_lock:
+            _offline_state["copying"] = False
+
+
+def _image_status_payload(cfg: Optional[ConfigManager] = None) -> dict:
+    active_cfg = cfg or _config
+    manifest = _manifest
+    images: list[dict] = []
+    if manifest is not None:
+        lister = getattr(manifest, "list_images", None)
+        if callable(lister):
+            try:
+                rows = lister(limit=50)
+                if isinstance(rows, list):
+                    images = rows
+            except Exception:
+                images = []
+    disks: list[dict] = []
+    disk_error = ""
+    try:
+        disks = images_mod.list_disks()
+    except Exception as exc:
+        disk_error = str(exc)
+    helper_available = False
+    try:
+        helper_available = images_mod.helper_path().is_file()
+    except Exception:
+        helper_available = False
+    with _image_state_lock:
+        state = dict(_image_state)
+    return {
+        "images": images,
+        "disks": disks,
+        "disk_error": disk_error,
+        "helper_available": helper_available,
+        "engine_available": images_mod.storage_available(),
+        "paused": is_backups_paused(manifest) if manifest is not None else False,
+        "state": state,
+    }
+
+
+def _claim_image_job() -> bool:
+    with _image_state_lock:
+        if _image_state["running"]:
+            return False
+        _image_state.update(
+            {
+                "running": True,
+                "image_id": None,
+                "phase": "starting",
+                "bytes_done": 0,
+                "bytes_total": 0,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "last_result": None,
+                "last_error": None,
+            }
+        )
+        return True
+
+
+def _run_image_job(
+    cfg: ConfigManager,
+    manifest: ManifestDB,
+    syncer: Optional[LocalSyncer],
+    source_disk: Optional[int],
+) -> None:
+    def on_progress(done: int, total: int) -> None:
+        with _image_state_lock:
+            _image_state["phase"] = "imaging"
+            _image_state["bytes_done"] = int(done)
+            _image_state["bytes_total"] = int(total)
+
+    try:
+        if syncer is None:
+            raise images_mod.ImageError("Backup syncer is not ready")
+        image = images_mod.create_image(
+            cfg,
+            manifest,
+            syncer,
+            source_disk=source_disk,
+            progress=on_progress,
+        )
+        with _image_state_lock:
+            _image_state["image_id"] = image.get("id")
+            _image_state["last_result"] = image
+            _image_state["phase"] = "done"
+            _image_state["bytes_done"] = int(image.get("disk_size") or 0)
+            _image_state["bytes_total"] = int(image.get("disk_size") or 0)
+            _image_state["last_error"] = None
+        logger.info(f"Full image created — image #{image.get('id')}")
+    except Exception as exc:
+        with _image_state_lock:
+            _image_state["phase"] = "failed"
+            _image_state["last_error"] = str(exc)
+        logger.error(f"Full image failed: {exc}")
+    finally:
+        with _image_state_lock:
+            _image_state["running"] = False
+
+
+@app.get("/images/status")
+async def get_images_status(cfg: ConfigManager = Depends(provide_config)):
+    return await asyncio.to_thread(_image_status_payload, cfg)
+
+
+@app.post("/images/start")
+@_limiter.limit("5/minute")
+async def start_image_job(
+    request: Request,
+    req: ImageCreateRequest,
+    background_tasks: BackgroundTasks,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    if is_backups_paused(manifest):
+        raise HTTPException(
+            409,
+            "Backups are paused after a possible ransomware attack. Check your files, "
+            "then click Resume backups in Settings.",
+        )
+    if _get_active_run_snapshot() is not None:
+        raise HTTPException(409, "A backup run is active. Try the image again after it ends.")
+    if not _claim_image_job():
+        raise HTTPException(409, "An image job is already running")
+    background_tasks.add_task(_run_image_job, cfg, manifest, syncer, req.source_disk)
+    return {"message": "Full image started", "running": True}
+
+
+@app.post("/images/{image_id}/verify")
+async def verify_image_endpoint(
+    image_id: int,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    if syncer is None:
+        raise HTTPException(400, "Backup syncer is not ready")
+    try:
+        return await asyncio.to_thread(
+            images_mod.verify_image, cfg, manifest, syncer, image_id
+        )
+    except images_mod.ImageError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/images/{image_id}/restore")
+@_limiter.limit("5/minute")
+async def restore_image_endpoint(
+    request: Request,
+    image_id: int,
+    req: ImageRestoreRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+):
+    if syncer is None:
+        raise HTTPException(400, "Backup syncer is not ready")
+    with _image_state_lock:
+        image_busy = bool(_image_state["running"])
+    if image_busy:
+        raise HTTPException(409, "An image job is running. Try the restore again after it ends.")
+    if req.mode == "disk":
+        if req.disk is None or req.confirm_disk is None:
+            raise HTTPException(400, "Choose a target disk and type its number to confirm")
+        try:
+            return await asyncio.to_thread(
+                images_mod.restore_to_disk,
+                cfg,
+                manifest,
+                syncer,
+                image_id,
+                req.disk,
+                req.confirm_disk,
+            )
+        except images_mod.ImageError as exc:
+            raise HTTPException(400, str(exc))
+    if req.mode == "vhdx":
+        if not req.path or not req.path.strip():
+            raise HTTPException(400, "Target VHDX file path is required")
+        try:
+            return await asyncio.to_thread(
+                images_mod.restore_to_file,
+                cfg,
+                manifest,
+                syncer,
+                image_id,
+                req.path.strip(),
+                kind="vhdx",
+            )
+        except images_mod.ImageError as exc:
+            raise HTTPException(400, str(exc))
+    raise HTTPException(400, "Restore mode must be disk or vhdx")
+
+
+def _media_status_payload() -> dict:
+    adk = recovery_media_mod.adk_status()
+    drives: list[dict] = []
+    drive_error = ""
+    try:
+        drives = recovery_media_mod.list_removable_drives()
+    except Exception as exc:
+        drive_error = str(exc)
+    tool_available = False
+    tool_error = ""
+    try:
+        tool_available = recovery_media_mod.recovery_tool_path().is_file()
+    except Exception as exc:
+        tool_error = str(exc)
+    with _media_state_lock:
+        state = dict(_media_state)
+    log_path = state.get("log_path")
+    log_tail = (
+        recovery_media_mod.read_log_tail(Path(str(log_path)), 25)
+        if log_path
+        else []
+    )
+    return {
+        "adk": adk,
+        "tool_available": tool_available,
+        "tool_error": tool_error,
+        "drives": drives,
+        "drive_error": drive_error,
+        "state": state,
+        "log_tail": log_tail,
+    }
+
+
+def _claim_media_job(plan: dict) -> bool:
+    with _media_state_lock:
+        if _media_state["running"]:
+            return False
+        _media_state.update(
+            {
+                "running": True,
+                "mode": plan.get("mode"),
+                "drive_letter": plan.get("drive_letter"),
+                "iso_path": plan.get("iso_path"),
+                "phase": "starting",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "last_result": None,
+                "last_error": None,
+                "log_path": None,
+            }
+        )
+        return True
+
+
+def _run_media_job(plan: dict) -> None:
+    def on_log_path(log_path: Path) -> None:
+        with _media_state_lock:
+            _media_state["log_path"] = str(log_path)
+            _media_state["phase"] = "building"
+
+    try:
+        result = recovery_media_mod.build_media(plan, on_log_path=on_log_path)
+        with _media_state_lock:
+            _media_state.update(
+                {
+                    "running": False,
+                    "phase": "done",
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "last_result": result,
+                    "last_error": None,
+                    "log_path": result.get("log_path") or _media_state.get("log_path"),
+                }
+            )
+        logger.info("Recovery media build complete")
+    except Exception as exc:
+        with _media_state_lock:
+            _media_state.update(
+                {
+                    "running": False,
+                    "phase": "failed",
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                    "last_error": str(exc),
+                }
+            )
+        logger.error(f"Recovery media build failed: {exc}")
+
+
+@app.get("/recovery-media/status")
+async def get_recovery_media_status():
+    return await asyncio.to_thread(_media_status_payload)
+
+
+@app.post("/recovery-media/start")
+@_limiter.limit("5/minute")
+async def start_recovery_media_job(
+    request: Request,
+    req: RecoveryMediaRequest,
+    background_tasks: BackgroundTasks,
+):
+    try:
+        plan = await asyncio.to_thread(
+            recovery_media_mod.validate_build_request,
+            req.mode,
+            req.drive_letter,
+            req.confirm_letter,
+            req.iso_path,
+        )
+    except recovery_media_mod.RecoveryMediaError as exc:
+        raise HTTPException(400, str(exc))
+    if not _claim_media_job(plan):
+        raise HTTPException(409, "A recovery media build is already running")
+    background_tasks.add_task(_run_media_job, plan)
+    return {"message": "Recovery media build started", "running": True}
+
+
+async def _handle_ransomware_hit(
+    manifest: ManifestDB,
+    reporter: Reporter,
+    run_id: int,
+    source_label: str,
+    reasons: list[str],
+    details: Optional[dict] = None,
+) -> dict:
+    state = activate_pause(
+        manifest,
+        reasons,
+        source_label=source_label,
+        details=details or {},
+        run_id=run_id,
+    )
+    logger.critical(
+        f"Possible ransomware detected in {source_label}: {state['reason']}"
+    )
+    await reporter.alert_and_notify(
+        level="critical",
+        title="Possible ransomware detected — backups paused",
+        body=pause_alert_body(state),
+        run_id=run_id,
+        send_email=True,
+    )
+    return state
+
+
 def _require_cloud_restore(cfg: ConfigManager, syncer: Optional[LocalSyncer]) -> dict:
     status = cloud_status(cfg, syncer)
     if not status["engine_available"] or not status["configured"] or not status["encryption_ok"]:
@@ -479,6 +1006,7 @@ async def run_backup_job(
     reporter: Optional[Reporter] = None,
     syncer: Optional[LocalSyncer] = None,
     scheduler: Optional[BackupScheduler] = None,
+    wait_for_active: bool = False,
 ) -> None:
     global _active_run
     # Fall back to module-level globals when called from the scheduler
@@ -496,25 +1024,35 @@ async def run_backup_job(
     reporter = cast(Reporter, reporter)
     syncer = cast(LocalSyncer, syncer)
 
-    with _run_mutex:
-        if _active_run and _active_run.get("status") == "running":
+    if is_backups_paused(manifest):
+        logger.warning(
+            "Backup skipped — backups are paused after a possible ransomware attack"
+        )
+        return
+
+    while True:
+        with _run_mutex:
+            if not (_active_run and _active_run.get("status") == "running"):
+                ssd_status = syncer.check_ssd()
+                if ssd_status["status"] != "ok":
+                    err = ssd_status.get("error", "SSD unavailable")
+                    logger.error(f"Backup aborted — {err}")
+                    await reporter.alert_and_notify(
+                        level="error", title="Backup aborted — SSD unavailable",
+                        body=err, send_email=True,
+                    )
+                    return
+
+                run_id      = manifest.create_run(full_backup=full)
+                if run_id is None:
+                    raise RuntimeError("Failed to create backup run in manifest DB")
+                _active_run = _new_run_state(run_id, full)
+                break
+        if not wait_for_active:
             logger.warning("Backup already running — skipping duplicate trigger")
             return
-
-        ssd_status = syncer.check_ssd()
-        if ssd_status["status"] != "ok":
-            err = ssd_status.get("error", "SSD unavailable")
-            logger.error(f"Backup aborted — {err}")
-            await reporter.alert_and_notify(
-                level="error", title="Backup aborted — SSD unavailable",
-                body=err, send_email=True,
-            )
-            return
-
-        run_id      = manifest.create_run(full_backup=full)
-        if run_id is None:
-            raise RuntimeError("Failed to create backup run in manifest DB")
-        _active_run = _new_run_state(run_id, full)
+        logger.info("Backup already running — queued watcher change will run after it ends")
+        await asyncio.sleep(1.0)
 
     if scheduler:
         scheduler.set_current_run_id(run_id)
@@ -546,6 +1084,7 @@ async def run_backup_job(
 
         total_sources = len(target_sources)
         executor      = ThreadPoolExecutor(max_workers=cfg.concurrency)
+        ransomware_hit = False
 
         try:
             for idx, source in enumerate(target_sources):
@@ -574,12 +1113,46 @@ async def run_backup_job(
 
                 try:
                     loop = asyncio.get_running_loop()
+                    canary_hit = await asyncio.to_thread(
+                        check_source_canaries, cfg, manifest, source
+                    )
+                    if canary_hit:
+                        ransomware_hit = True
+                        reasons = canary_hit.get("reasons") or [
+                            "Canary file changed or missing"
+                        ]
+                        lib_state["status"] = "failed"
+                        _active_run["errors"].append({
+                            "library": label, "error": "; ".join(reasons),
+                        })
+                        manifest.log(run_id, "ERROR", f"{label}: " + "; ".join(reasons))
+                        await _handle_ransomware_hit(
+                            manifest, reporter, run_id, label, reasons, canary_hit
+                        )
+                        break
                     changed_files, skipped = await loop.run_in_executor(
                         executor,
                         lambda s=source, f=full: syncer.scan_source(s, force_full=f),  # type: ignore[misc]
                     )
                     with _run_mutex:
                         _active_run["files_skipped"] += skipped
+                    guard_hit = await asyncio.to_thread(
+                        evaluate_source_guard, cfg, manifest, source, changed_files
+                    )
+                    if guard_hit:
+                        ransomware_hit = True
+                        reasons = guard_hit.get("reasons") or [
+                            "Suspicious file changes detected"
+                        ]
+                        lib_state["status"] = "failed"
+                        _active_run["errors"].append({
+                            "library": label, "error": "; ".join(reasons),
+                        })
+                        manifest.log(run_id, "ERROR", f"{label}: " + "; ".join(reasons))
+                        await _handle_ransomware_hit(
+                            manifest, reporter, run_id, label, reasons, guard_hit
+                        )
+                        break
                     total_files = len(changed_files)
 
                     if total_files == 0:
@@ -706,21 +1279,34 @@ async def run_backup_job(
             final_status = "failed"
         else:
             final_status = "partial"
+        if ransomware_hit:
+            final_status = "failed"
 
         with _run_mutex:
             # If the run was cancelled by the user, preserve that status —
             # do not overwrite it with success/partial from the post-cancel work.
             if _active_run.get("status") == "cancelled":
                 final_status = "cancelled"
+            if ransomware_hit:
+                final_status = "failed"
             _active_run["status"]      = final_status
             _active_run["overall_pct"] = 100
             _active_run["finished_at"] = datetime.now(timezone.utc).isoformat()
 
         manifest.finalize_run(run_id, _active_run)
 
-        await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
+        if not ransomware_hit:
+            await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
         await _backup_manifest_to_ssd(cfg=cfg, manifest=manifest)
-        await reporter.send_run_report(_active_run)
+        if not ransomware_hit:
+            await reporter.send_run_report(_active_run)
+        try:
+            console_enabled = getattr(cfg, "console_enabled", False)
+            console_token = getattr(cfg, "console_agent_token", "")
+            if console_enabled is True and isinstance(console_token, str) and console_token:
+                await asyncio.to_thread(console_agent.send_heartbeat, cfg, manifest, syncer)
+        except Exception as console_err:
+            logger.debug(f"Console heartbeat after run failed: {console_err}")
 
         if final_status == "success" and getattr(cfg, "retention_auto_prune", True) is True:
             try:
@@ -742,6 +1328,19 @@ async def run_backup_job(
                 await asyncio.to_thread(_run_cloud_sync_job, cfg, manifest, syncer)
             else:
                 logger.info("Auto cloud sync skipped: a cloud sync is already running")
+
+        if (
+            final_status == "success"
+            and getattr(cfg, "offline_enabled", False) is True
+            and not is_backups_paused(manifest)
+        ):
+            try:
+                if _claim_offline_copy():
+                    await asyncio.to_thread(_run_offline_copy_job, cfg, manifest)
+                else:
+                    logger.info("Offline copy skipped: a copy is already running")
+            except Exception as offline_err:
+                logger.warning(f"Auto offline copy failed: {offline_err}")
 
         logger.info(f"Run #{run_id} complete — {final_status}")
 
@@ -864,18 +1463,19 @@ async def _backup_manifest_to_ssd(
     try:
         dest_dir = Path(cfg.ssd_path) / ".ghostbackup"
         dest_dir.mkdir(parents=True, exist_ok=True)
-        # Timestamped copy for rotation
+        # Timestamped consistent snapshot for rotation
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         db_dest = dest_dir / f"ghostbackup_{ts}.db"
-        shutil.copy2(str(manifest.db_path), str(db_dest))
-        # Also keep a latest symlink / copy for easy access
+        encrypted = await asyncio.to_thread(snapshots.write_manifest_snapshot, manifest, cfg, db_dest)
+        # Also keep a latest snapshot for easy access
         latest = dest_dir / "ghostbackup.db"
-        shutil.copy2(str(manifest.db_path), str(latest))
+        await asyncio.to_thread(snapshots.write_manifest_snapshot, manifest, cfg, latest)
         # Prune old copies — keep only the 3 most recent
         backups = sorted(dest_dir.glob("ghostbackup_*.db"), reverse=True)
         for old in backups[3:]:
             old.unlink(missing_ok=True)
-        logger.info(f"Manifest DB backed up to SSD: {db_dest} ({len(backups)} copies, kept 3)")
+        mode = "encrypted" if encrypted else "plain"
+        logger.info(f"Manifest DB backed up to SSD: {db_dest} ({mode}, {len(backups)} copies, kept 3)")
     except Exception as db_err:
         logger.warning(f"Manifest DB backup to SSD failed: {db_err}")
 
@@ -1042,6 +1642,7 @@ async def update_cloud_settings(
         "path_style": "cloud_path_style",
         "allow_http": "cloud_allow_http",
         "sync_after_backup": "cloud_sync_after_backup",
+        "lock_days": "cloud_lock_days",
     }
     updates: dict[str, Any] = {}
     for req_field, cfg_key in field_map.items():
@@ -1100,6 +1701,12 @@ async def start_cloud_sync(
     manifest: ManifestDB = Depends(get_manifest),
     syncer: Optional[LocalSyncer] = Depends(get_syncer),
 ):
+    if is_backups_paused(manifest):
+        raise HTTPException(
+            409,
+            "Backups are paused after a possible ransomware attack. Check your files, "
+            "then click Resume backups in Settings.",
+        )
     status = cloud_status(cfg, syncer)
     if not status["enabled"]:
         raise HTTPException(400, "Cloud sync is turned off")
@@ -1283,6 +1890,84 @@ async def restore_from_cloud(
         _restore_active = False
 
 
+# ── Ransomware guard and offline drive copy ──────────────────────────────────
+
+@app.get("/security/status")
+async def get_security_status(
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    return _security_status_payload(cfg, manifest)
+
+
+@app.patch("/settings/security")
+async def update_security_settings(
+    req: SecuritySettingsRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    updates = req.model_dump(exclude_none=True)
+    ignored: list[str] = []
+    if updates:
+        try:
+            ignored = cfg.update(updates)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+    response: dict[str, Any] = {
+        "message": "Security settings updated",
+        "security": _security_status_payload(cfg, manifest),
+    }
+    if ignored:
+        response["ignored_keys"] = ignored
+    return response
+
+
+@app.post("/security/resume")
+async def resume_after_ransomware(
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    reporter: Reporter = Depends(get_reporter),
+):
+    if not is_backups_paused(manifest):
+        raise HTTPException(400, "Backups are not paused")
+    await asyncio.to_thread(resume_backups, cfg, manifest)
+    if reporter:
+        reporter.alerts.add(
+            "info",
+            "Backups resumed",
+            "Backups and cloud sync are running again after the ransomware pause.",
+        )
+    logger.info("Backups resumed after ransomware pause")
+    return {
+        "message": "Backups resumed",
+        "security": _security_status_payload(cfg, manifest),
+    }
+
+
+@app.post("/security/offline/copy")
+@_limiter.limit("5/minute")
+async def start_offline_copy(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    reporter: Reporter = Depends(get_reporter),
+):
+    status = offline_status(cfg)
+    if not status["enabled"]:
+        raise HTTPException(400, "Offline copy is turned off")
+    if not status["path"]:
+        raise HTTPException(400, "Offline copy folder is not set")
+    if not status["engine_available"]:
+        raise HTTPException(400, status["reason"] or "Storage engine is not available")
+    if not status["connected"]:
+        raise HTTPException(400, status["reason"] or "Offline drive is not connected")
+    if not _claim_offline_copy():
+        raise HTTPException(409, "An offline copy is already running")
+    background_tasks.add_task(_run_offline_copy_job, cfg, manifest, reporter)
+    return {"message": "Offline copy started", "copying": True}
+
+
 @app.get("/dashboard")
 async def dashboard(cfg: ConfigManager = Depends(provide_config),
                     manifest: ManifestDB = Depends(get_manifest),
@@ -1312,10 +1997,12 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
             "secondary_ssd":      bool(cfg.secondary_ssd_path),
             "vss":               vss_status(bool(getattr(cfg, "vss_enabled", True))),
             "cloud":             _cloud_status_payload(cfg, _syncer),
+            "ransomware":        _security_status_payload(cfg, manifest),
             "last_verify":        last_verify,
             "last_drill":         last_drill,
             "retention": {
                 "daily_days":  cfg.retention_daily_days,
+                "all_versions_days": getattr(cfg, "retention_all_versions_days", 30),
                 "weekly_days": cfg.retention_weekly_days,
                 "guard_days":  cfg.retention_guard_days,
                 "auto_prune":  bool(getattr(cfg, "retention_auto_prune", True)),
@@ -1332,6 +2019,12 @@ async def start_run(request: Request, req: RunRequest, background_tasks: Backgro
                     reporter: Reporter = Depends(get_reporter),
                     syncer: LocalSyncer = Depends(get_syncer),
                     scheduler: BackupScheduler = Depends(get_scheduler)):
+    if is_backups_paused(manifest):
+        raise HTTPException(
+            409,
+            "Backups are paused after a possible ransomware attack. Check your files, "
+            "then click Resume backups in Settings.",
+        )
     with _run_mutex:
         if _active_run and _active_run.get("status") == "running":
             raise_gb("GB-E020", 409)
@@ -1358,6 +2051,28 @@ async def run_status():
         if not _active_run:
             return {"status": "idle"}
         return dict(_active_run)
+
+
+@app.get("/versions")
+async def get_versioned_files(
+    search: Optional[str] = Query(default=None, max_length=500),
+    library: Optional[str] = Query(default=None, max_length=200),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    return manifest.get_versioned_files(
+        search=search, library=library, limit=limit, offset=offset,
+    )
+
+
+@app.get("/versions/history")
+async def get_file_versions(
+    source_label: str = Query(min_length=1, max_length=200),
+    original_path: str = Query(min_length=1, max_length=4096),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    return manifest.get_file_versions(source_label, original_path)
 
 
 @app.get("/runs")
@@ -1405,6 +2120,7 @@ async def health_report(cfg: ConfigManager = Depends(provide_config),
         "secondary_ssd_path": cfg.secondary_ssd_path or "Not set",
         "encryption":         "Enabled" if cfg.encryption_enabled else "Disabled",
         "retention": (
+            f"All versions {getattr(cfg, 'retention_all_versions_days', 30)} days · "
             f"Daily {cfg.retention_daily_days} days · "
             f"Weekly {cfg.retention_weekly_days} days"
         ),
@@ -1437,7 +2153,7 @@ async def update_config(req: ConfigUpdateRequest,
                         scheduler: BackupScheduler = Depends(get_scheduler),
                         watcher: FileWatcher = Depends(get_watcher)):
     updates         = req.model_dump(exclude_none=True)
-    watcher_enabled = updates.pop("watcher_enabled", None)
+    watcher_enabled = updates.get("watcher_enabled")
     ignored         = cfg.update(updates)
     if "schedule_time" in updates or "timezone" in updates:
         scheduler.reschedule(cfg.schedule_time, cfg.timezone)
@@ -1445,7 +2161,8 @@ async def update_config(req: ConfigUpdateRequest,
     assert _manifest is not None
     _syncer = LocalSyncer(cfg, _manifest)
     if watcher_enabled is True and watcher and not watcher.is_running:
-        watcher.reload_sources()
+        if cfg.get_enabled_sources():
+            watcher.reload_sources()
     elif watcher_enabled is False and watcher and watcher.is_running:
         watcher.stop()
     response = {"message": "Config updated", "config": cfg.to_dict_safe()}
@@ -1667,7 +2384,7 @@ async def test_smtp(request: Request, reporter: Reporter = Depends(get_reporter)
 async def update_retention(req: RetentionUpdateRequest,
                            cfg: ConfigManager = Depends(provide_config)):
     try:
-        cfg.update_retention(req.model_dump())
+        cfg.update_retention(req.model_dump(exclude_none=True))
         return {"message": "Retention policy updated"}
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -1676,8 +2393,14 @@ async def update_retention(req: RetentionUpdateRequest,
 @app.post("/settings/prune")
 async def run_prune(background_tasks: BackgroundTasks,
                     cfg: ConfigManager = Depends(provide_config),
+                    manifest: ManifestDB = Depends(get_manifest),
                     syncer: LocalSyncer = Depends(get_syncer),
                     reporter: Reporter = Depends(get_reporter)):
+    if is_backups_paused(manifest):
+        raise HTTPException(
+            409,
+            "Prune is blocked while backups are paused after a possible ransomware attack.",
+        )
     if _active_run and _active_run.get("status") == "running":
         raise_gb("GB-E061", 409)
     background_tasks.add_task(_do_prune, cfg, syncer, reporter)
@@ -1685,6 +2408,9 @@ async def run_prune(background_tasks: BackgroundTasks,
 
 
 async def _do_prune(cfg: ConfigManager, syncer: LocalSyncer, reporter: Reporter):
+    if is_backups_paused(getattr(syncer, "_manifest", None)):
+        logger.warning("Prune skipped — backups are paused after a possible ransomware attack")
+        return
     loop   = asyncio.get_running_loop()
     result = await loop.run_in_executor(
         None,
@@ -1692,6 +2418,7 @@ async def _do_prune(cfg: ConfigManager, syncer: LocalSyncer, reporter: Reporter)
             cfg.retention_daily_days,
             cfg.retention_weekly_days,
             cfg.retention_guard_days,
+            cfg.retention_all_versions_days,
         ),
     )
     removed = result["removed"]
@@ -1719,6 +2446,95 @@ async def generate_encryption_key(request: Request, cfg: ConfigManager = Depends
     return {"key": Fernet.generate_key().decode()}
 
 
+@app.get("/console/status")
+async def console_status_endpoint(
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    return console_agent.console_status(cfg, manifest)
+
+
+@app.patch("/settings/console")
+async def update_console_settings(
+    req: ConsoleSettingsRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+):
+    updates = req.model_dump(exclude_none=True)
+    if "console_url" in updates:
+        updates["console_url"] = updates["console_url"].strip().rstrip("/")
+    if "console_agent_name" in updates:
+        updates["console_agent_name"] = updates["console_agent_name"].strip()
+    try:
+        cfg.update(updates)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"message": "Console settings updated", "console": console_agent.console_status(cfg, manifest)}
+
+
+@app.post("/console/enroll")
+@_limiter.limit("10/minute")
+async def enroll_console(
+    request: Request,
+    req: ConsoleEnrollRequest,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: LocalSyncer = Depends(get_syncer),
+):
+    try:
+        result = await asyncio.to_thread(
+            console_agent.enroll_agent,
+            cfg, manifest, req.url, req.agent_name, req.code, req.allow_http,
+        )
+    except console_agent.ConsoleAgentError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    clean_url = req.url.strip().rstrip("/")
+    try:
+        cfg.update({
+            "console_url": clean_url,
+            "console_agent_name": req.agent_name.strip(),
+            "console_allow_http": bool(req.allow_http),
+            "console_enabled": True,
+        })
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        await asyncio.to_thread(console_agent.send_heartbeat, cfg, manifest, syncer)
+    except Exception as exc:
+        logger.debug(f"First console heartbeat failed: {exc}")
+    return {
+        "message": "This PC is connected to the central console.",
+        "agent": result,
+        "console": console_agent.console_status(cfg, manifest),
+    }
+
+
+@app.post("/console/sync")
+@_limiter.limit("10/minute")
+async def sync_console(
+    request: Request,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: LocalSyncer = Depends(get_syncer),
+):
+    status = console_agent.console_status(cfg, manifest)
+    if not status["url"]:
+        raise HTTPException(400, "Set the console URL and enroll this PC first")
+    if not status["connected"]:
+        raise HTTPException(400, "This PC is not enrolled with the console yet")
+    try:
+        result = await asyncio.to_thread(
+            console_agent.send_heartbeat, cfg, manifest, syncer
+        )
+    except console_agent.ConsoleAgentError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {
+        "message": "Summary sent to the central console",
+        "result": result,
+        "console": console_agent.console_status(cfg, manifest),
+    }
+
+
 @app.get("/watcher/status")
 async def watcher_status(watcher: FileWatcher = Depends(get_watcher)):
     if not watcher:
@@ -1738,17 +2554,21 @@ async def watcher_start(cfg: ConfigManager = Depends(provide_config),
             400, "No enabled source folders — add at least one source first"
         )
     watcher.reload_sources()
+    cfg.update({"watcher_enabled": True})
     return {"message": "Watcher started", **watcher.status()}
 
 
 @app.post("/watcher/stop")
-async def watcher_stop(watcher: FileWatcher = Depends(get_watcher)):
+async def watcher_stop(cfg: ConfigManager = Depends(provide_config),
+                       watcher: FileWatcher = Depends(get_watcher)):
     if not watcher:
         raise HTTPException(503, "Watcher not initialised")
     if not watcher.is_running:
+        cfg.update({"watcher_enabled": False})
         return {"message": "Watcher is not running"}
     watcher.stop()
-    return {"message": "Watcher stopped"}
+    cfg.update({"watcher_enabled": False})
+    return {"message": "Watcher stopped", **watcher.status()}
 
 
 @app.get("/alerts")

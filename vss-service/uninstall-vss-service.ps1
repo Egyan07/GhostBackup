@@ -26,4 +26,9 @@ if (Test-Path $snapshots) {
     Remove-Item -Path $snapshots -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+$GroupName = 'GhostBackup Users'
+if (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue) {
+    Remove-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue
+}
+
 Write-Host "GhostBackupVSS service removed."

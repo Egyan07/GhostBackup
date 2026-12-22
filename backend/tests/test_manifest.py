@@ -475,3 +475,30 @@ def test_alerts_persist_and_dismiss(db):
     assert len(db.get_alerts(include_dismissed=True)) == 2
     assert db.dismiss_all_alerts() == 1
     assert db.unread_alert_count() == 0
+
+
+def test_backup_to_writes_consistent_snapshot(db, tmp_path):
+    import sqlite3
+
+    run_id = db.create_run()
+    destination = tmp_path / "snapshots" / "manifest.db"
+    db.backup_to(destination)
+    assert destination.is_file()
+    assert not destination.with_name(destination.name + ".ghosttmp").exists()
+
+    snap = sqlite3.connect(str(destination))
+    try:
+        rows = snap.execute("SELECT id, status FROM runs").fetchall()
+    finally:
+        snap.close()
+    assert rows == [(run_id, "running")]
+
+    # A second snapshot replaces the old file atomically.
+    db.finalize_run(run_id, {"status": "success", "finished_at": "2026-12-22T10:00:00+00:00"})
+    db.backup_to(destination)
+    snap = sqlite3.connect(str(destination))
+    try:
+        status = snap.execute("SELECT status FROM runs WHERE id = ?", (run_id,)).fetchone()[0]
+    finally:
+        snap.close()
+    assert status == "success"

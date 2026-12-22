@@ -23,8 +23,10 @@
     "dev:electron": "wait-on http://localhost:3000 && electron . --dev",
     "build": "vite build",
     "build:vss": "cargo build --release --manifest-path vss-service/Cargo.toml",
+    "build:imaging": "cargo build --release --manifest-path imaging-helper/Cargo.toml",
+    "build:recovery": "cargo build --release --manifest-path recovery-tool/Cargo.toml",
     "build:storage": "python scripts/build_storage.py",
-    "build:electron": "npm run build:vss && npm run build:storage && npm run build && electron-builder",
+    "build:electron": "npm run build:vss && npm run build:imaging && npm run build:recovery && npm run build:storage && npm run build && electron-builder",
     "preview": "vite preview",
     "lint": "eslint src",
     "lint:fix": "eslint src --fix",
@@ -36,7 +38,8 @@
     "test:frontend": "vitest run --config vite.config.mjs",
     "test:electron": "vitest run --config vitest.electron.config.mjs",
     "test:coverage": "vitest run --config vite.config.mjs --coverage",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:console": "vite build --config vite.console.config.mjs"
   },
   "dependencies": {
     "axios": "^1.15.0",
@@ -108,6 +111,20 @@
         "filter": [
           "install-vss-service.ps1",
           "uninstall-vss-service.ps1"
+        ]
+      },
+      {
+        "from": "imaging-helper/target/release",
+        "to": "imaging",
+        "filter": [
+          "ghostbackup-imaging.exe"
+        ]
+      },
+      {
+        "from": "recovery-tool/target/release",
+        "to": "recovery",
+        "filter": [
+          "ghostbackup-recovery.exe"
         ]
       }
     ],

@@ -408,3 +408,34 @@ class TestRunBackupJobVss:
         assert any("VSS snapshot unavailable" in m for m in messages)
         run_state = manifest.finalize_run.call_args[0][1]
         assert run_state["status"] == "success"
+
+
+class TestWatcherQueueing:
+    def setup_method(self):
+        _reset()
+
+    def test_watcher_trigger_waits_for_active_run(self, tmp_path):
+        """A watcher trigger during a running backup must run after that backup ends."""
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=9)
+        syncer = _make_syncer()
+        reporter = _make_reporter()
+        api_module._active_run = {"status": "running"}
+
+        async def finish_active(_seconds):
+            api_module._active_run["status"] = "success"
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()), \
+             patch("api.asyncio.sleep", new=AsyncMock(side_effect=finish_active)):
+            _run(run_backup_job(
+                full=False, sources=["Accounts"],
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+                wait_for_active=True,
+            ))
+
+        manifest.create_run.assert_called_once()
+        manifest.finalize_run.assert_called_once()

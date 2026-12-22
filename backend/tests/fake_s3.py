@@ -2,7 +2,9 @@
 
 import hashlib
 import threading
+import time
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 from xml.sax.saxutils import escape
@@ -12,7 +14,10 @@ class FakeS3Server:
     def __init__(self, bucket: str = "test-bucket"):
         self.bucket = bucket
         self.objects: dict[str, bytes] = {}
+        self.timestamps: dict[str, float] = {}
         self.requests: list[dict] = []
+        self.multipart: dict[str, dict[int, bytes]] = {}
+        self._upload_seq = 0
         self.lock = threading.Lock()
         outer = self
 
@@ -62,11 +67,26 @@ class FakeS3Server:
             def do_PUT(self):
                 if not self._record("PUT"):
                     return
-                bucket, key, _query = self._parsed()
+                bucket, key, query = self._parsed()
                 length = int(self.headers.get("Content-Length", "0") or "0")
                 body = self.rfile.read(length)
+                if "uploadId" in query and "partNumber" in query:
+                    upload_id = query["uploadId"][0]
+                    part = int(query["partNumber"][0])
+                    with outer.lock:
+                        if upload_id not in outer.multipart:
+                            self._xml_error(404, "NoSuchUpload", "Unknown upload")
+                            return
+                        outer.multipart[upload_id][part] = body
+                    etag = hashlib.md5(body).hexdigest()
+                    self.send_response(200)
+                    self.send_header("ETag", f'"{etag}"')
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 with outer.lock:
                     outer.objects[key] = body
+                    outer.timestamps[key] = time.time()
                 etag = hashlib.md5(body).hexdigest()
                 self.send_response(200)
                 self.send_header("ETag", f'"{etag}"')
@@ -95,9 +115,17 @@ class FakeS3Server:
             def do_DELETE(self):
                 if not self._record("DELETE"):
                     return
-                _bucket, key, _query = self._parsed()
+                _bucket, key, query = self._parsed()
+                if "uploadId" in query:
+                    with outer.lock:
+                        outer.multipart.pop(query["uploadId"][0], None)
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 with outer.lock:
                     outer.objects.pop(key, None)
+                    outer.timestamps.pop(key, None)
                 self.send_response(204)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -105,7 +133,69 @@ class FakeS3Server:
             def do_POST(self):
                 if not self._record("POST"):
                     return
-                _bucket, _key, query = self._parsed()
+                bucket, key, query = self._parsed()
+                if "uploads" in query:
+                    with outer.lock:
+                        outer._upload_seq += 1
+                        upload_id = f"upload-{outer._upload_seq}"
+                        outer.multipart[upload_id] = {}
+                    body = (
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        "<InitiateMultipartUploadResult "
+                        "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        f"<Bucket>{escape(bucket or outer.bucket)}</Bucket>"
+                        f"<Key>{escape(key)}</Key>"
+                        f"<UploadId>{upload_id}</UploadId>"
+                        "</InitiateMultipartUploadResult>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/xml")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if "uploadId" in query:
+                    upload_id = query["uploadId"][0]
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                    body = self.rfile.read(length)
+                    try:
+                        root = ET.fromstring(body)
+                        numbers = [
+                            int(elem.text)
+                            for elem in root.iter()
+                            if elem.tag.split("}")[-1] == "PartNumber" and elem.text
+                        ]
+                    except (ET.ParseError, ValueError):
+                        self._xml_error(400, "MalformedXML", "Invalid complete XML")
+                        return
+                    with outer.lock:
+                        parts = outer.multipart.pop(upload_id, None)
+                        if parts is None:
+                            self._xml_error(404, "NoSuchUpload", "Unknown upload")
+                            return
+                        if not numbers or any(n not in parts for n in numbers):
+                            self._xml_error(400, "InvalidPart", "Missing upload part")
+                            return
+                        combined = b"".join(parts[n] for n in sorted(numbers))
+                        outer.objects[key] = combined
+                        outer.timestamps[key] = time.time()
+                    etag = hashlib.md5(combined).hexdigest()
+                    xml = (
+                        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                        "<CompleteMultipartUploadResult "
+                        "xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        f"<Location>/{escape(bucket or outer.bucket)}/{escape(key)}</Location>"
+                        f"<Bucket>{escape(bucket or outer.bucket)}</Bucket>"
+                        f"<Key>{escape(key)}</Key>"
+                        f"<ETag>&quot;{etag}&quot;</ETag>"
+                        "</CompleteMultipartUploadResult>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/xml")
+                    self.send_header("Content-Length", str(len(xml)))
+                    self.end_headers()
+                    self.wfile.write(xml)
+                    return
                 if "delete" not in query:
                     self._xml_error(501, "NotImplemented", "Unsupported POST")
                     return
@@ -118,6 +208,7 @@ class FakeS3Server:
                         if elem.tag.split("}")[-1] == "Key" and elem.text:
                             with outer.lock:
                                 outer.objects.pop(elem.text, None)
+                                outer.timestamps.pop(elem.text, None)
                             deleted.append(elem.text)
                 except ET.ParseError:
                     self._xml_error(400, "MalformedXML", "Invalid delete XML")
@@ -171,10 +262,15 @@ class FakeS3Server:
                 ]
                 for obj_key, data in snapshot:
                     etag = hashlib.md5(data).hexdigest()
+                    with outer.lock:
+                        ts = outer.timestamps.get(obj_key, time.time())
+                    modified = datetime.fromtimestamp(ts, timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%S.000Z"
+                    )
                     parts.append(
                         "<Contents>"
                         f"<Key>{escape(obj_key)}</Key>"
-                        "<LastModified>2026-01-01T00:00:00.000Z</LastModified>"
+                        f"<LastModified>{modified}</LastModified>"
                         f"<ETag>&quot;{etag}&quot;</ETag>"
                         f"<Size>{len(data)}</Size>"
                         "<StorageClass>STANDARD</StorageClass>"
@@ -191,6 +287,12 @@ class FakeS3Server:
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    def set_object_time(self, key: str, timestamp: float) -> None:
+        """Set the LastModified time reported for one object (for lock tests)."""
+        with self.lock:
+            if key in self.timestamps:
+                self.timestamps[key] = timestamp
 
     @property
     def url(self) -> str:

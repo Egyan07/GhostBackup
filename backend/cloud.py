@@ -13,6 +13,7 @@ import logging
 import shutil
 import sqlite3
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -26,6 +27,7 @@ from chunk_store import (
 )
 from config import ConfigManager
 from manifest import ManifestDB
+from ransomware import is_backups_paused
 from syncer import (
     _STREAM_MAGIC,
     LocalSyncer,
@@ -41,6 +43,7 @@ logger = logging.getLogger("cloud")
 CLOUD_MANIFEST_KEY = "manifest/ghostbackup.db"
 CLOUD_CHUNKS_PREFIX = "chunks/"
 CLOUD_FILES_PREFIX = "files/"
+CLOUD_IMAGES_PREFIX = "images/"
 CLOUD_MANIFEST_PREFIX = "manifest/"
 
 
@@ -122,6 +125,9 @@ def cloud_status(config: ConfigManager, syncer: Optional[LocalSyncer] = None) ->
         reason = "Missing cloud settings: " + ", ".join(missing)
 
     available = engine_ok and encryption_ok and not missing
+    lock_days_value = getattr(config, "cloud_lock_days", 30)
+    if isinstance(lock_days_value, bool) or not isinstance(lock_days_value, int):
+        lock_days_value = 30
     enabled = _cfg_bool(getattr(config, "cloud_enabled", False), False)
     return {
         "enabled": enabled,
@@ -141,6 +147,7 @@ def cloud_status(config: ConfigManager, syncer: Optional[LocalSyncer] = None) ->
         "path_style": _cfg_bool(getattr(config, "cloud_path_style", True), True),
         "allow_http": _cfg_bool(getattr(config, "cloud_allow_http", False), False),
         "sync_after_backup": _cfg_bool(getattr(config, "cloud_sync_after_backup", True), True),
+        "lock_days": max(0, min(3650, lock_days_value)),
     }
 
 
@@ -232,6 +239,29 @@ class CloudBackend:
             result.append(text)
         return result
 
+    def list_with_times(self, prefix: str = "") -> dict[str, int]:
+        """Return {relative_key: last_modified_unix} for lock-window checks."""
+        full_prefix = self._full_key(prefix) if prefix else self.prefix
+        try:
+            items = self._client.list_details(full_prefix)
+        except Exception as exc:
+            raise CloudError(f"Cloud listing failed: {exc}") from exc
+        base = f"{self.prefix}/" if self.prefix else ""
+        result: dict[str, int] = {}
+        for key, timestamp in items:
+            text = str(key)
+            if base:
+                if not text.startswith(base):
+                    continue
+                text = text[len(base):]
+            if prefix and not text.startswith(prefix):
+                continue
+            try:
+                result[text] = int(timestamp)
+            except (TypeError, ValueError):
+                continue
+        return result
+
 
 class CloudSyncer:
     """Incremental sync to S3-compatible storage and direct cloud restore."""
@@ -276,6 +306,11 @@ class CloudSyncer:
         cfg = self._config
         if not cfg.cloud_enabled:
             raise CloudError("Cloud sync is turned off")
+        if is_backups_paused(self._manifest):
+            raise CloudError(
+                "Backups are paused after a possible ransomware attack. "
+                "Check your files, then click Resume backups in Settings."
+            )
         if not storage_available():
             raise CloudError("Storage engine is not available")
         if not self._crypto.enabled or self._chunk_store.key_fingerprint == "plain":
@@ -292,6 +327,7 @@ class CloudSyncer:
         desired_files: dict[str, Path] = {}
         desired_chunks: dict[tuple[str, str], Path] = {}
         live_file_ids: set[int] = set()
+        live_image_ids: set[int] = set()
 
         for row in rows:
             backup_path = str(row.get("backup_path") or "")
@@ -328,15 +364,56 @@ class CloudSyncer:
                         )
                     desired_chunks[(hash_hex, key_fp)] = local_chunk
 
+        get_images = getattr(self._manifest, "get_successful_images_for_cloud", None)
+        images = get_images() if callable(get_images) else []
+        if not isinstance(images, list):
+            images = []
+        for image in images:
+            if not isinstance(image, dict):
+                continue
+            image_id = int(image.get("id") or 0)
+            recipe_path = str(image.get("recipe_path") or "")
+            if image_id <= 0 or not recipe_path:
+                continue
+            local_path = Path(recipe_path)
+            if not local_path.exists():
+                continue  # removed locally
+            desired_files[f"images/image_{image_id}.json"] = local_path
+            live_image_ids.add(image_id)
+            for ref in self._manifest.get_image_chunks(image_id):
+                hash_hex = str(ref["chunk_hash"])
+                key_fp = str(ref["key_fingerprint"])
+                if key_fp != current_fp:
+                    raise CloudError(
+                        f"Image #{image_id} uses a different encryption key. "
+                        "Run a new encrypted backup before cloud sync."
+                    )
+                local_chunk = ssd_root / chunk_rel_path(hash_hex, key_fp)
+                if not local_chunk.exists():
+                    raise CloudError(
+                        f"Local chunk is missing for image #{image_id}: {hash_hex[:8]}…"
+                    )
+                desired_chunks[(hash_hex, key_fp)] = local_chunk
+
         wanted_chunks = {
             cloud_chunk_key(hash_hex, key_fp): path
             for (hash_hex, key_fp), path in desired_chunks.items()
         }
         wanted_files = desired_files
 
-        remote_chunks = set(backend.list(CLOUD_CHUNKS_PREFIX))
-        remote_files = set(backend.list(CLOUD_FILES_PREFIX))
-        remote_manifest = set(backend.list(CLOUD_MANIFEST_PREFIX))
+        remote_chunk_times = backend.list_with_times(CLOUD_CHUNKS_PREFIX)
+        remote_file_times = backend.list_with_times(CLOUD_FILES_PREFIX)
+        remote_image_times = backend.list_with_times(CLOUD_IMAGES_PREFIX)
+        remote_manifest_times = backend.list_with_times(CLOUD_MANIFEST_PREFIX)
+        remote_chunks = set(remote_chunk_times)
+        remote_files = set(remote_file_times)
+        remote_images = set(remote_image_times)
+        remote_manifest = set(remote_manifest_times)
+        remote_times: dict[str, int] = {}
+        remote_times.update(remote_chunk_times)
+        remote_times.update(remote_file_times)
+        remote_times.update(remote_image_times)
+        remote_times.update(remote_manifest_times)
 
         uploaded_chunks = 0
         uploaded_files = 0
@@ -362,16 +439,36 @@ class CloudSyncer:
             raw_snapshot = Path(tmpdir) / "ghostbackup.db"
             encrypted_snapshot = Path(tmpdir) / "ghostbackup.gbenc"
             self._manifest.snapshot_to(raw_snapshot)
-            self._filter_snapshot_manifest(raw_snapshot, live_file_ids)
+            self._filter_snapshot_manifest(raw_snapshot, live_file_ids, live_image_ids)
             self._crypto.encrypt_chunks(raw_snapshot, encrypted_snapshot, 1024 * 1024)
             backend.put_file(CLOUD_MANIFEST_KEY, encrypted_snapshot)
             bytes_uploaded += encrypted_snapshot.stat().st_size
 
         deleted = 0
-        stale_files = remote_files - set(wanted_files)
+        locked_kept = 0
+        wanted_image_keys = {
+            key for key in wanted_files if key.startswith(CLOUD_IMAGES_PREFIX)
+        }
+        stale_files = {
+            key
+            for key in (remote_files - set(wanted_files))
+            if not key.startswith(CLOUD_IMAGES_PREFIX)
+        }
+        stale_images = remote_images - wanted_image_keys
         stale_chunks = remote_chunks - set(wanted_chunks)
         extra_manifests = remote_manifest - {CLOUD_MANIFEST_KEY}
-        for key in sorted(stale_files | stale_chunks | extra_manifests):
+        lock_days = getattr(cfg, "cloud_lock_days", 30)
+        if isinstance(lock_days, bool) or not isinstance(lock_days, int):
+            lock_days = 30
+        lock_seconds = max(0, lock_days) * 86400
+        now_ts = time.time()
+        for key in sorted(stale_files | stale_images | stale_chunks | extra_manifests):
+            uploaded_ts = remote_times.get(key)
+            if lock_seconds > 0 and (
+                uploaded_ts is None or (now_ts - uploaded_ts) < lock_seconds
+            ):
+                locked_kept += 1
+                continue
             backend.delete(key)
             deleted += 1
 
@@ -381,6 +478,7 @@ class CloudSyncer:
             "uploaded_files": uploaded_files,
             "uploaded_manifest": True,
             "deleted": deleted,
+            "locked_kept": locked_kept,
             "bytes_uploaded": bytes_uploaded,
             "chunks": len(wanted_chunks),
             "files": len(wanted_files),
@@ -388,8 +486,12 @@ class CloudSyncer:
         }
 
     @staticmethod
-    def _filter_snapshot_manifest(snapshot_path: Path, live_file_ids: set[int]) -> None:
-        """Keep only uploaded file rows (and their runs/chunks) in the cloud manifest."""
+    def _filter_snapshot_manifest(
+        snapshot_path: Path,
+        live_file_ids: set[int],
+        live_image_ids: Optional[set[int]] = None,
+    ) -> None:
+        """Keep only uploaded file and image rows (and their chunks) in the cloud manifest."""
         conn = sqlite3.connect(str(snapshot_path))
         try:
             conn.execute("CREATE TEMP TABLE IF NOT EXISTS live_file_ids (id INTEGER PRIMARY KEY)")
@@ -408,10 +510,33 @@ class CloudSyncer:
             conn.execute(
                 "DELETE FROM runs WHERE id NOT IN (SELECT DISTINCT run_id FROM files)"
             )
+            has_images = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='images'"
+            ).fetchone()
+            if has_images:
+                conn.execute(
+                    "CREATE TEMP TABLE IF NOT EXISTS live_image_ids (id INTEGER PRIMARY KEY)"
+                )
+                conn.execute("DELETE FROM live_image_ids")
+                image_ids = live_image_ids or set()
+                if image_ids:
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO live_image_ids (id) VALUES (?)",
+                        [(image_id,) for image_id in sorted(image_ids)],
+                    )
+                conn.execute(
+                    "DELETE FROM image_chunks WHERE image_id NOT IN (SELECT id FROM live_image_ids)"
+                )
+                conn.execute(
+                    "DELETE FROM images WHERE id NOT IN (SELECT id FROM live_image_ids)"
+                )
             conn.execute(
                 "DELETE FROM chunks WHERE NOT EXISTS ("
                 "SELECT 1 FROM file_chunks fc WHERE fc.chunk_hash = chunks.hash "
                 "AND fc.key_fingerprint = chunks.key_fingerprint)"
+                " AND NOT EXISTS ("
+                "SELECT 1 FROM image_chunks ic WHERE ic.chunk_hash = chunks.hash "
+                "AND ic.key_fingerprint = chunks.key_fingerprint)"
             )
             conn.commit()
         finally:

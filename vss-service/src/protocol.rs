@@ -74,10 +74,7 @@ pub fn valid_id(value: &str) -> bool {
     } else {
         value
     };
-    (8..=64).contains(&inner.len())
-        && inner
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b'-')
+    (8..=64).contains(&inner.len()) && inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
 /// Normalise `c:\` to `C:\`.
@@ -145,10 +142,8 @@ mod tests {
 
     #[test]
     fn request_and_response_round_trip() {
-        let req: Request = serde_json::from_str(
-            r#"{"token":"abc","action":"create","volume":"C:\\"}"#,
-        )
-        .unwrap();
+        let req: Request =
+            serde_json::from_str(r#"{"token":"abc","action":"create","volume":"C:\\"}"#).unwrap();
         assert_eq!(req.action, "create");
         assert_eq!(req.volume.as_deref(), Some("C:\\"));
 

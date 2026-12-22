@@ -4,6 +4,32 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## Unreleased — Hardening, Offsite and Recovery Features
+
+### Added
+- **S3-compatible cloud sync.** Upload encrypted chunks and files to S3-compatible storage, test the connection, sync on demand or after each run, and restore from cloud runs. Large files stream in multipart uploads.
+- **Ransomware guard and offline copy.** Mass-change, ransom-extension and canary checks pause backups and cloud sync until you resume. An offline drive copy verifies the encrypted store, checks the manifest, then ejects the drive.
+- **Version history.** Restore earlier versions of a single file.
+- **Full disk images.** Make an encrypted disk image through an elevated helper. Restore it to a disk or a VHDX file. The helper refuses the system disk.
+- **Recovery media.** Build a Windows PE ISO or USB drive with the standalone recovery tool to restore an image without Windows.
+- **Central console.** A separate FastAPI + PostgreSQL web app collects summary heartbeats, alerts and audit events from several backup PCs. Roles are Admin, Operator and Viewer. Includes SMTP alerts, enrollment codes and agent token rotation. Docker Compose and Windows service installers are included.
+- **Watcher setting.** The watcher can be stopped or started in Settings and the choice survives a restart. A single-instance startup entry runs after login only.
+
+### Security
+- **VSS service hardening.** Request size limits, blocking snapshot work off the async runtime, durable state writes, a 120-second timeout, and a `GhostBackup Users` group with read access to the token and snapshot folder.
+- **Encrypted manifest snapshots.** SSD and offline manifest snapshots are encrypted when backup encryption is on.
+- **Atomic writes.** Manifest, chunk and storage-engine writes use temp files, fsync and atomic replace.
+- **Imaging helper and recovery media guards.** Constant-time token compare, request line cap, zero-size target rejection, system disk guard, recovery tool hash check and ISO SHA-256 output.
+- **Console hardening.** Proxy trust only when configured, owner-only setup token file, hashed agent tokens that can be rotated, rate-limited login and enrollment.
+
+### Fixed
+- Watcher ignores its own temporary files and triggers only on create, modify, delete and move events.
+- Offline copy blocks eject when the copied manifest fails verification.
+- Cloud downloads stream to disk with fsync before use.
+
+### Tests
+- 687 backend tests, 321 frontend tests, 17 VSS, 7 imaging helper and 11 recovery tool Rust tests.
+
 ## v3.4.3 — Auto Verify, Partial Restore and PDF Health Report
 
 ### Added

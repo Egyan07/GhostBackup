@@ -78,6 +78,12 @@ jobs:
       - name: Run VSS service tests
         run: cargo test --manifest-path vss-service/Cargo.toml
 
+      - name: Run imaging helper tests
+        run: cargo test --manifest-path imaging-helper/Cargo.toml
+
+      - name: Run recovery tool tests
+        run: cargo test --manifest-path recovery-tool/Cargo.toml
+
   # ── JavaScript frontend ─────────────────────────────────────────────────────
   frontend:
     name: Frontend Tests (Node ${{ matrix.node-version }})
@@ -100,6 +106,9 @@ jobs:
 
       - name: Run frontend tests
         run: npm run test:frontend
+
+      - name: Build central console UI
+        run: npm run build:console
 
       - name: Run frontend coverage
         if: matrix.node-version == '22'
@@ -184,7 +193,10 @@ jobs:
         run: |
           cd backend
           mypy api.py syncer.py config.py manifest.py errors.py \
-            chunk_store.py cloud.py --config-file mypy.ini
+            chunk_store.py cloud.py ransomware.py images.py recovery_media.py \
+            snapshots.py auth.py console_models.py console_store.py console_mail.py \
+            console_agent.py console_api.py \
+            --config-file mypy.ini
 
       - name: Install Node dependencies
         run: npm install --legacy-peer-deps

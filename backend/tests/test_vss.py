@@ -172,3 +172,40 @@ def test_pipe_request_without_token_is_unavailable(monkeypatch):
     )
     with pytest.raises(VssUnavailable):
         vss._pipe_request({"action": "status"})
+
+
+def test_token_permission_denied_points_to_group(monkeypatch):
+    class DeniedToken:
+        def is_file(self):
+            return True
+
+        def read_text(self, encoding="utf-8"):
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(vss, "is_windows", lambda: True)
+    monkeypatch.setattr(vss, "token_path", lambda: DeniedToken())
+    status = vss.vss_status(enabled=True)
+    assert status["installed"] is False
+    assert status["available"] is False
+    assert "GhostBackup Users" in status["reason"]
+
+    session = ShadowSession([r"C:\Clients"])
+    assert session.start() == {}
+    assert "GhostBackup Users" in session.reason
+    with pytest.raises(VssUnavailable, match="GhostBackup Users"):
+        vss._pipe_request({"action": "status"})
+    assert "GhostBackup Users" in vss._token_access_message("denied")
+    assert "not installed" in vss._token_access_message("missing")
+
+
+def test_empty_token_reports_reinstall(tmp_path, monkeypatch):
+    token = tmp_path / "vss.token"
+    token.write_text("  \n", encoding="utf-8")
+    monkeypatch.setattr(vss, "is_windows", lambda: True)
+    monkeypatch.setenv("GHOSTBACKUP_VSS_TOKEN_PATH", str(token))
+    status = vss.vss_status(enabled=True)
+    assert status["installed"] is False
+    assert "empty" in status["reason"].lower()
+    session = ShadowSession([r"C:\Clients"])
+    assert session.start() == {}
+    assert "empty" in session.reason.lower()

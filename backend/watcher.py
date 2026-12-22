@@ -18,12 +18,14 @@ from typing import Callable, Coroutine, Optional
 from watchdog.events import FileSystemEventHandler, FileSystemEvent
 from watchdog.observers import Observer
 
-from config import ConfigManager
+from config import CANARY_FILENAME, ConfigManager
 
 logger = logging.getLogger("watcher")
 
-DEBOUNCE_SECONDS = 15
-COOLDOWN_SECONDS = 120
+DEBOUNCE_SECONDS = 5
+COOLDOWN_SECONDS = 30
+TRIGGER_EVENT_TYPES = {"created", "modified", "deleted", "moved"}
+IGNORED_SUFFIXES = (".ghosttmp", ".ghostcopy", ".ghostrestore")
 
 
 class _SourceHandler(FileSystemEventHandler):
@@ -54,10 +56,17 @@ class _SourceHandler(FileSystemEventHandler):
     def on_any_event(self, event: FileSystemEvent) -> None:
         if event.is_directory:
             return
-        src = getattr(event, "src_path", "") or ""
-        if src.endswith(".ghosttmp"):
+        event_type = str(getattr(event, "event_type", "") or "").lower()
+        if event_type not in TRIGGER_EVENT_TYPES:
+            return
+        src = str(getattr(event, "src_path", "") or "")
+        if not src:
+            return
+        if src.lower().endswith(IGNORED_SUFFIXES):
             return
         name = Path(src).name
+        if name == CANARY_FILENAME:
+            return
         for pat in self.exclude_patterns:
             if fnmatch.fnmatch(name, pat):
                 return
@@ -193,12 +202,21 @@ class FileWatcher:
             return
 
         try:
-            asyncio.run_coroutine_threadsafe(
-                self._trigger_fn(full=False, sources=[label]),
+            future = asyncio.run_coroutine_threadsafe(
+                self._trigger_fn(full=False, sources=[label], wait_for_active=True),
                 loop,
             )
         except RuntimeError as e:
             logger.error(f"[{label}] Watcher dispatch failed: {e}")
+            return
+
+        def _report_failure(done: object) -> None:
+            try:
+                done.result()  # type: ignore[attr-defined]
+            except Exception as exc:
+                logger.error(f"[{label}] Watcher backup trigger failed: {exc}")
+
+        future.add_done_callback(_report_failure)
 
     @property
     def is_running(self) -> bool:

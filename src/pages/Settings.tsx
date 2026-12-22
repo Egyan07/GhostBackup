@@ -3,7 +3,14 @@ import api from "../api-client";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { BackupConfig, SsdStorage, WatcherStatus, DrillStatus, HealthData } from "../types";
+import type {
+  BackupConfig,
+  SsdStorage,
+  WatcherStatus,
+  DrillStatus,
+  HealthData,
+  SecurityStatus,
+} from "../types";
 
 function KeyRotationModal({
   newKey,
@@ -49,7 +56,7 @@ function KeyRotationModal({
         <div className="key-display">{newKey}</div>
         <div className="flex gap-8 mb-16">
           <button className="btn btn-secondary btn-sm" onClick={copy}>
-            {copied ? "✓ Copied" : "Copy Key"}
+            {copied ? "Copied" : "Copy Key"}
           </button>
         </div>
         <div className="flex gap-10">
@@ -80,6 +87,8 @@ export default function Settings() {
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
   const [drillStatus, setDrillStatus] = useState<DrillStatus | null>(null);
   const [healthData, setHealthData] = useState<HealthData | null>(null);
+  const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
+  const [securityMsg, setSecurityMsg] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
@@ -98,7 +107,26 @@ export default function Settings() {
       })
       .catch((e) => setError(e as Error))
       .finally(() => setLoading(false));
+    api
+      .securityStatus?.()
+      .then((sec) => {
+        if (sec) setSecurityStatus(sec);
+      })
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!securityStatus?.offline?.copying) return;
+    const id = setInterval(() => {
+      api
+        .securityStatus?.()
+        .then((sec) => {
+          if (sec) setSecurityStatus(sec);
+        })
+        .catch(() => undefined);
+    }, 1500);
+    return () => clearInterval(id);
+  }, [securityStatus?.offline?.copying]);
 
   const refreshSsd = () =>
     api
@@ -110,6 +138,63 @@ export default function Settings() {
       .watcherStatus()
       .then(setWatcherStatus)
       .catch(() => {});
+
+  const refreshSecurity = () =>
+    api
+      .securityStatus?.()
+      .then((sec) => {
+        if (sec) setSecurityStatus(sec);
+      })
+      .catch(() => {});
+
+  const saveSecurity = async () => {
+    setSaving((s) => ({ ...s, sec: true }));
+    setSecurityMsg(null);
+    try {
+      if (!api.updateSecurity) throw new Error("Security settings are not available");
+      const res = await api.updateSecurity({
+        ransomware_guard: cfg?.security?.ransomware_guard ?? true,
+        mass_change_guard: cfg?.security?.mass_change_guard ?? true,
+        ransom_extensions: cfg?.security?.ransom_extensions ?? true,
+        canary_files: cfg?.security?.canary_files ?? true,
+        mass_change_percent: cfg?.security?.mass_change_percent ?? 30,
+        mass_change_min_files: cfg?.security?.mass_change_min_files ?? 25,
+        offline_enabled: cfg?.offline?.enabled ?? false,
+        offline_path: cfg?.offline?.path || "",
+        offline_auto_eject: cfg?.offline?.auto_eject ?? true,
+      });
+      if (res?.security) setSecurityStatus(res.security);
+      setSecurityMsg("Security settings saved");
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setSaving((s) => ({ ...s, sec: false }));
+    }
+  };
+
+  const resumeBackups = async () => {
+    setSecurityMsg(null);
+    try {
+      if (!api.resumeBackups) throw new Error("Resume is not available");
+      const res = await api.resumeBackups();
+      if (res?.security) setSecurityStatus(res.security);
+      setSecurityMsg("Backups resumed");
+    } catch (e) {
+      setError(e as Error);
+    }
+  };
+
+  const copyOfflineNow = async () => {
+    setSecurityMsg(null);
+    try {
+      if (!api.copyOfflineNow) throw new Error("Offline copy is not available");
+      await api.copyOfflineNow();
+      setSecurityMsg("Offline copy started");
+      await refreshSecurity();
+    } catch (e) {
+      setError(e as Error);
+    }
+  };
 
   if (loading) return <LoadingState />;
 
@@ -216,9 +301,9 @@ export default function Settings() {
         <div className="text-sm text-secondary mb-16 measure">
           When enabled, GhostBackup watches your source folders for changes and triggers an
           incremental backup automatically. Changes are debounced for{" "}
-          <strong>{watcherStatus?.debounce_seconds ?? 15}s</strong> of silence before a backup
-          fires, with a <strong>{watcherStatus?.cooldown_seconds ?? 120}s</strong> cooldown between
-          runs per folder.
+          <strong>{watcherStatus?.debounce_seconds ?? 5}s</strong> of silence before a backup fires,
+          with a <strong>{watcherStatus?.cooldown_seconds ?? 30}s</strong> cooldown between runs per
+          folder. Changes saved during a running backup run when it ends.
         </div>
         <div className="flex items-center gap-12 mb-16">
           <span className={`pill ${watcherStatus?.running ? "pill-success" : "pill-idle"}`}>
@@ -233,9 +318,9 @@ export default function Settings() {
                 try {
                   const r = await api.watcherStop();
                   setWatcherStatus(r);
-                  setWatcherMsg("✓ Watcher stopped");
+                  setWatcherMsg("Watcher stopped");
                 } catch (e) {
-                  setWatcherMsg(`✕ ${(e as Error).message}`);
+                  setWatcherMsg(`Failed: ${(e as Error).message}`);
                 }
               }}
             >
@@ -249,9 +334,9 @@ export default function Settings() {
                 try {
                   const r = await api.watcherStart();
                   setWatcherStatus(r);
-                  setWatcherMsg("✓ Watcher started");
+                  setWatcherMsg("Watcher started");
                 } catch (e) {
-                  setWatcherMsg(`✕ ${(e as Error).message}`);
+                  setWatcherMsg(`Failed: ${(e as Error).message}`);
                 }
               }}
             >
@@ -262,7 +347,7 @@ export default function Settings() {
             <span
               style={{
                 fontSize: 12,
-                color: watcherMsg.startsWith("✓") ? "var(--green)" : "var(--red)",
+                color: watcherMsg.startsWith("Failed") ? "var(--red)" : "var(--green)",
               }}
             >
               {watcherMsg}
@@ -312,13 +397,312 @@ export default function Settings() {
           </div>
         ) : (
           <div className="alert alert-info">
-            <span className="alert-icon">ℹ</span>
+            <span className="alert-icon" aria-label="Info" role="img">
+              <Icon name="alert" size={15} />
+            </span>
             <span>
               No sources are being watched. Add source folders in <strong>Backup Config</strong>{" "}
               first.
             </span>
           </div>
         )}
+      </div>
+
+      {/* Ransomware protection & offline drive copy */}
+      <div className="card">
+        <div className="card-head mb-12">
+          <div className="card-title">Ransomware protection &amp; offline copy</div>
+          <button className="btn btn-primary btn-sm" onClick={saveSecurity} disabled={saving.sec}>
+            {saving.sec ? "Saving…" : "Save security"}
+          </button>
+        </div>
+
+        {securityStatus?.paused && (
+          <div className="alert alert-error mb-12">
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontWeight: 600, marginBottom: 3 }}>
+                Backups are paused after a possible ransomware attack
+              </div>
+              <div style={{ fontSize: 12 }}>
+                {securityStatus.pause?.reason || "Suspicious changes were found."}
+              </div>
+              <div style={{ fontSize: 12, marginTop: 4 }}>
+                Check your files. If they are safe, resume backups.
+              </div>
+              <button className="btn btn-danger btn-sm mt-8" onClick={resumeBackups}>
+                Resume backups
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="text-sm text-secondary mb-12 measure">
+          These checks run before each backup. When a check hits, the current run stops and all
+          backups, cloud sync, and prune stay paused until you resume.
+        </div>
+
+        <div className="flex items-center gap-12 mb-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Ransomware guard"
+              checked={cfg?.security?.ransomware_guard ?? true}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, security: { ...c.security, ransomware_guard: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Ransomware guard</div>
+            <div className="text-xs text-tertiary">Master switch for the checks below.</div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-12 mb-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Mass-change guard"
+              checked={cfg?.security?.mass_change_guard ?? true}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, security: { ...c.security, mass_change_guard: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div style={{ flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Mass-change guard</div>
+            <div className="text-xs text-tertiary">
+              Alerts when many files change or disappear in one run, compared with the last clean
+              backup.
+            </div>
+            <div className="flex gap-12 mt-8">
+              <div className="fg" style={{ marginBottom: 0, width: 150 }}>
+                <label className="input-label" htmlFor="mass-change-percent">
+                  Change threshold (%)
+                </label>
+                <input
+                  id="mass-change-percent"
+                  className="fi"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={cfg?.security?.mass_change_percent ?? 30}
+                  onChange={(e) =>
+                    setCfg((c) =>
+                      c
+                        ? {
+                            ...c,
+                            security: { ...c.security, mass_change_percent: +e.target.value },
+                          }
+                        : c
+                    )
+                  }
+                />
+              </div>
+              <div className="fg" style={{ marginBottom: 0, width: 170 }}>
+                <label className="input-label" htmlFor="mass-change-min-files">
+                  Minimum files
+                </label>
+                <input
+                  id="mass-change-min-files"
+                  className="fi"
+                  type="number"
+                  min={1}
+                  max={100000}
+                  value={cfg?.security?.mass_change_min_files ?? 25}
+                  onChange={(e) =>
+                    setCfg((c) =>
+                      c
+                        ? {
+                            ...c,
+                            security: { ...c.security, mass_change_min_files: +e.target.value },
+                          }
+                        : c
+                    )
+                  }
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-12 mb-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Ransom extension guard"
+              checked={cfg?.security?.ransom_extensions ?? true}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, security: { ...c.security, ransom_extensions: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Ransom extension guard</div>
+            <div className="text-xs text-tertiary">
+              Flags new or changed files with a known ransomware extension such as .locked or
+              .encrypted.
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-12 mb-16">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Canary files"
+              checked={cfg?.security?.canary_files ?? true}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, security: { ...c.security, canary_files: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Canary files</div>
+            <div className="text-xs text-tertiary">
+              Adds a small marker file ({securityStatus?.canary_filename || ".ghostbackup-canary"})
+              to each source folder. It is skipped by backups and watches for changes.
+            </div>
+          </div>
+        </div>
+
+        <div className="card-title" style={{ marginTop: 8 }}>
+          Offline drive copy
+        </div>
+        <div className="text-sm text-secondary mb-12 measure">
+          Copies the encrypted backup store and manifest to a removable drive. With auto-eject on,
+          Windows ejects the drive after each copy so it stays offline.
+        </div>
+        <div className="flex items-center gap-12 mb-12">
+          <label className="toggle">
+            <input
+              type="checkbox"
+              aria-label="Copy to offline drive"
+              checked={cfg?.offline?.enabled ?? false}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, offline: { ...c.offline, enabled: e.target.checked } } : c
+                )
+              }
+            />
+            <span className="toggle-track" />
+            <span className="toggle-thumb" />
+          </label>
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>Copy to offline drive after backup</div>
+            <div className="text-xs text-tertiary">
+              The drive must be connected. Choose an empty folder on the drive the first time.
+            </div>
+          </div>
+        </div>
+        <div className="grid-2" style={{ gap: 12 }}>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="offline-path">
+              Offline copy folder
+            </label>
+            <input
+              id="offline-path"
+              className="fi mono"
+              value={cfg?.offline?.path || ""}
+              placeholder="E:\\GhostBackupOffline"
+              onChange={(e) =>
+                setCfg((c) => (c ? { ...c, offline: { ...c.offline, path: e.target.value } } : c))
+              }
+            />
+          </div>
+          <div className="fg" style={{ marginBottom: 0 }}>
+            <label className="input-label" htmlFor="offline-eject">
+              Eject drive after copy
+            </label>
+            <select
+              id="offline-eject"
+              className="fi"
+              value={cfg?.offline?.auto_eject === false ? "no" : "yes"}
+              onChange={(e) =>
+                setCfg((c) =>
+                  c ? { ...c, offline: { ...c.offline, auto_eject: e.target.value === "yes" } } : c
+                )
+              }
+            >
+              <option value="yes">Yes, eject after copy</option>
+              <option value="no">No, keep the drive mounted</option>
+            </select>
+          </div>
+        </div>
+        <div className="text-xs text-tertiary mt-8">
+          {securityStatus?.offline?.copying
+            ? "Offline copy is running…"
+            : securityStatus?.offline?.connected
+              ? "Offline drive folder is reachable."
+              : securityStatus?.offline?.reason || "Offline drive status is not loaded yet."}
+        </div>
+        {securityStatus?.offline?.last_error && (
+          <div className="alert alert-warn mt-8">
+            <span className="alert-icon" aria-label="Warning" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <span>{securityStatus.offline.last_error}</span>
+          </div>
+        )}
+        {securityStatus?.offline?.last_result && !securityStatus.offline.last_error && (
+          <div className="text-xs text-tertiary mt-8">
+            Last copy{" "}
+            {securityStatus.offline.last_copy
+              ? securityStatus.offline.last_copy.slice(0, 19).replace("T", " ")
+              : "done"}{" "}
+            · {securityStatus.offline.last_result.copied} copied,{" "}
+            {securityStatus.offline.last_result.deleted} removed,{" "}
+            {securityStatus.offline.last_result.skipped} skipped
+            {securityStatus.offline.last_result.eject_error
+              ? ` · Eject failed: ${securityStatus.offline.last_result.eject_error}`
+              : securityStatus.offline.last_result.ejected
+                ? " · Drive ejected"
+                : ""}
+          </div>
+        )}
+        <div className="flex gap-10 items-center mt-12">
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={copyOfflineNow}
+            disabled={
+              !securityStatus?.offline?.enabled ||
+              !securityStatus?.offline?.connected ||
+              !!securityStatus?.offline?.copying ||
+              saving.sec
+            }
+          >
+            Copy now
+          </button>
+          {securityMsg && (
+            <span
+              style={{
+                fontSize: 12,
+                color: "var(--green)",
+              }}
+            >
+              {securityMsg}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Email Alerts */}
@@ -404,16 +788,16 @@ export default function Settings() {
               setTestMsg(null);
               try {
                 await api.testSmtp();
-                setTestMsg("✓ Test email sent successfully");
+                setTestMsg("Test email sent successfully");
               } catch (e) {
-                setTestMsg(`✕ ${(e as Error).message}`);
+                setTestMsg(`Failed: ${(e as Error).message}`);
               }
             }}
           >
             Send Test Email
           </button>
           {testMsg && (
-            <span className={`text-sm ${testMsg.startsWith("✓") ? "text-green" : "text-red"}`}>
+            <span className={`text-sm ${testMsg.startsWith("Failed") ? "text-red" : "text-green"}`}>
               {testMsg}
             </span>
           )}
@@ -423,8 +807,9 @@ export default function Settings() {
       {/* Retention */}
       <div className="card">
         <div className="card-title">Retention Policy</div>
-        <div className="grid-3 mb-16">
+        <div className="grid-2 mb-16">
           {[
+            { k: "all_versions_days" as const, label: "Keep all file versions", min: 7, max: 365 },
             { k: "daily_days" as const, label: "Keep daily backups", min: 7, max: 365 },
             { k: "weekly_days" as const, label: "Keep weekly snapshots", min: 2555, max: 3650 },
             { k: "guard_days" as const, label: "Safety guard window", min: 7, max: 30 },
@@ -492,6 +877,7 @@ export default function Settings() {
               setSaving((s) => ({ ...s, ret: true }));
               try {
                 await api.updateRetention({
+                  all_versions_days: cfg?.retention?.all_versions_days ?? 30,
                   daily_days: cfg?.retention?.daily_days,
                   weekly_days: cfg?.retention?.weekly_days,
                   guard_days: cfg?.retention?.guard_days,
@@ -513,9 +899,9 @@ export default function Settings() {
               setPruneMsg(null);
               try {
                 await api.runPrune();
-                setPruneMsg("✓ Prune job started");
+                setPruneMsg("Prune job started");
               } catch (e) {
-                setPruneMsg(`✕ ${(e as Error).message}`);
+                setPruneMsg(`Failed: ${(e as Error).message}`);
               }
             }}
           >
@@ -525,7 +911,7 @@ export default function Settings() {
             <span
               style={{
                 fontSize: 12,
-                color: pruneMsg.startsWith("✓") ? "var(--amber)" : "var(--red)",
+                color: pruneMsg.startsWith("Failed") ? "var(--red)" : "var(--amber)",
               }}
             >
               {pruneMsg}
@@ -551,10 +937,10 @@ export default function Settings() {
               try {
                 const r = await api.verifyBackups();
                 setVerifyMsg(
-                  `✓ ${r.verified ?? 0} OK  ·  ${r.failed ?? 0} corrupt  ·  ${r.missing ?? 0} missing`
+                  `${r.verified ?? 0} OK  ·  ${r.failed ?? 0} corrupt  ·  ${r.missing ?? 0} missing`
                 );
               } catch (e) {
-                setVerifyMsg(`✕ ${(e as Error).message}`);
+                setVerifyMsg(`Failed: ${(e as Error).message}`);
               }
             }}
           >
@@ -564,11 +950,11 @@ export default function Settings() {
             <span
               style={{
                 fontSize: 12,
-                color: verifyMsg.startsWith("✓")
-                  ? "var(--green)"
+                color: verifyMsg.startsWith("Failed")
+                  ? "var(--red)"
                   : verifyMsg === "Verifying…"
                     ? "var(--text-secondary)"
-                    : "var(--red)",
+                    : "var(--green)",
               }}
             >
               {verifyMsg}
@@ -580,7 +966,7 @@ export default function Settings() {
       {/* Restore Drill */}
       <div className="card">
         <div className="card-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span>🧪</span> Restore Drill
+          <Icon name="shield" size={16} /> Restore Drill
         </div>
         <div className="text-sm text-secondary mb-12" style={{ lineHeight: 1.6 }}>
           Every non-dry-run restore counts as a drill. GhostBackup escalates reminders if no drill
@@ -613,7 +999,9 @@ export default function Settings() {
           </div>
         ) : (
           <div className="alert alert-info mb-12">
-            <span className="alert-icon">ℹ</span>
+            <span className="alert-icon" aria-label="Info" role="img">
+              <Icon name="alert" size={15} />
+            </span>
             <span>
               No drill data yet. Run a real (non-dry-run) restore to record the first drill.
             </span>
@@ -659,7 +1047,7 @@ export default function Settings() {
         </div>
         <div className="flex items-center gap-12 mb-16">
           <span className={`pill ${cfg?.encryption_active ? "pill-success" : "pill-idle"}`}>
-            {cfg?.encryption_active ? "● Encryption Active" : "○ Encryption Inactive"}
+            {cfg?.encryption_active ? "Encryption Active" : "Encryption Inactive"}
           </span>
           {healthData?.key_storage && (
             <span className="text-xs text-secondary" style={{ fontFamily: "var(--font-mono)" }}>
@@ -706,13 +1094,22 @@ export default function Settings() {
                 const { key } = await api.generateEncryptionKey();
                 setPendingKey(key);
               } catch (e) {
-                setKeyMsg(`✕ ${(e as Error).message}`);
+                setKeyMsg(`Failed: ${(e as Error).message}`);
               }
             }}
           >
             Generate New Key
           </button>
-          {keyMsg && <span style={{ fontSize: 12, color: "var(--red)" }}>{keyMsg}</span>}
+          {keyMsg && (
+            <span
+              style={{
+                fontSize: 12,
+                color: keyMsg.startsWith("Failed") ? "var(--red)" : "var(--green)",
+              }}
+            >
+              {keyMsg}
+            </span>
+          )}
         </div>
       </div>
 
@@ -721,7 +1118,7 @@ export default function Settings() {
           newKey={pendingKey}
           onConfirm={() => {
             setPendingKey(null);
-            setKeyMsg("✓ New key activated — restart GhostBackup to apply");
+            setKeyMsg("New key activated — restart GhostBackup to apply");
           }}
           onCancel={() => setPendingKey(null)}
         />

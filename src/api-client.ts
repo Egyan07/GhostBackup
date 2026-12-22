@@ -23,6 +23,13 @@ import type {
   VssStatus,
   CloudConfig,
   CloudStatus,
+  SecurityStatus,
+  ImagesStatus,
+  ImageVerifyResult,
+  ImageRestoreResult,
+  RecoveryMediaStatus,
+  VersionedFile,
+  FileVersion,
 } from "./types";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
@@ -192,6 +199,17 @@ export const api = {
     return res.text();
   },
 
+  // Version history
+  getVersions: (params?: { search?: string; library?: string; limit?: number; offset?: number }) =>
+    request("GET", "/versions", null, params as Record<string, unknown>) as Promise<
+      VersionedFile[]
+    >,
+  getVersionHistory: (sourceLabel: string, originalPath: string) =>
+    request("GET", "/versions/history", null, {
+      source_label: sourceLabel,
+      original_path: originalPath,
+    }) as Promise<FileVersion[]>,
+
   // Restore
   restore: (body: {
     run_id: number;
@@ -253,6 +271,49 @@ export const api = {
     paths?: string[];
     use_original_path?: boolean;
   }) => request("POST", "/cloud/restore", body) as Promise<RestoreResult>,
+
+  // Ransomware guard and offline drive copy
+  securityStatus: () => request("GET", "/security/status") as Promise<SecurityStatus>,
+  updateSecurity: (body: Record<string, unknown>) =>
+    request("PATCH", "/settings/security", body) as Promise<{
+      message: string;
+      security: SecurityStatus;
+    }>,
+  resumeBackups: () =>
+    request("POST", "/security/resume") as Promise<{
+      message: string;
+      security: SecurityStatus;
+    }>,
+  copyOfflineNow: () =>
+    request("POST", "/security/offline/copy") as Promise<{
+      message: string;
+      copying: boolean;
+    }>,
+
+  // Full disk images
+  imagesStatus: () => request("GET", "/images/status") as Promise<ImagesStatus>,
+  startImage: (body: { source_disk?: number | null }) =>
+    request("POST", "/images/start", body) as Promise<{ message: string; running: boolean }>,
+  verifyImage: (imageId: number) =>
+    request("POST", `/images/${imageId}/verify`) as Promise<ImageVerifyResult>,
+  restoreImage: (
+    imageId: number,
+    body: { mode: "disk" | "vhdx"; disk?: number; confirm_disk?: number; path?: string }
+  ) => request("POST", `/images/${imageId}/restore`, body) as Promise<ImageRestoreResult>,
+
+  // Bootable recovery media
+  recoveryMediaStatus: () =>
+    request("GET", "/recovery-media/status") as Promise<RecoveryMediaStatus>,
+  startRecoveryMedia: (body: {
+    mode: "iso" | "usb" | "both";
+    drive_letter?: string | null;
+    confirm_letter?: string | null;
+    iso_path?: string | null;
+  }) =>
+    request("POST", "/recovery-media/start", body) as Promise<{
+      message: string;
+      running: boolean;
+    }>,
 
   // Alerts
   getAlerts: () => request("GET", "/alerts") as Promise<AlertData>,

@@ -19,11 +19,12 @@ from watcher import _SourceHandler, FileWatcher, DEBOUNCE_SECONDS, COOLDOWN_SECO
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def _make_event(src_path: str):
+def _make_event(src_path: str, event_type: str = "modified"):
     """Create a minimal mock file-system event."""
     ev = MagicMock()
     ev.is_directory = False
     ev.src_path     = src_path
+    ev.event_type   = event_type
     return ev
 
 
@@ -112,10 +113,46 @@ class TestWatcherExclusions:
         )
 
         handler.on_any_event(_make_event("/tmp/test/backup.xlsx.ghosttmp"))
+        handler.on_any_event(_make_event("/tmp/test/backup.xlsx.ghostcopy"))
+        handler.on_any_event(_make_event("/tmp/test/backup.xlsx.ghostrestore"))
 
         # No pending events should be queued
         assert handler._pending_count == 0
 
+        handler.cancel()
+
+    def test_read_only_events_are_ignored(self):
+        """Opening or closing a file must not trigger a backup loop."""
+        triggered = []
+        handler = _SourceHandler(
+            label="Test",
+            source_path="/tmp/test",
+            exclude_patterns=[],
+            on_trigger=lambda label: triggered.append(label),
+            debounce_seconds=0.05,
+        )
+        for event_type in ("opened", "closed", "closed_no_write"):
+            handler.on_any_event(_make_event("/tmp/test/client.xlsx", event_type))
+        assert handler._pending_count == 0
+        time.sleep(0.1)
+        assert triggered == []
+        handler.cancel()
+
+    def test_created_modified_deleted_and_moved_trigger(self):
+        triggered = []
+        handler = _SourceHandler(
+            label="Test",
+            source_path="/tmp/test",
+            exclude_patterns=[],
+            on_trigger=lambda label: triggered.append(label),
+            debounce_seconds=0.05,
+            cooldown_seconds=0,
+        )
+        event = _make_event("/tmp/test/client.xlsx", "created")
+        event.event_type = "created"
+        handler.on_any_event(event)
+        time.sleep(0.15)
+        assert triggered == ["Test"]
         handler.cancel()
 
     def test_excluded_patterns_ignored(self):
@@ -248,3 +285,27 @@ class TestWatcherCooldown:
 
         assert len(triggered) == 2
         handler.cancel()
+
+
+def test_dispatch_queues_waits_for_active_run(tmp_path):
+    """Watcher triggers must ask the backup job to wait instead of dropping changes."""
+    cfg = _make_watcher_config(tmp_path)
+    loop = asyncio.new_event_loop()
+    called = []
+    started = threading.Event()
+
+    async def trigger(**kwargs):
+        called.append(kwargs)
+        started.set()
+
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        w = FileWatcher(cfg, trigger, loop)
+        w._dispatch("Docs")
+        assert started.wait(timeout=3)
+        assert called == [{"full": False, "sources": ["Docs"], "wait_for_active": True}]
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=3)
+        loop.close()

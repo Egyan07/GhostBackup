@@ -1,0 +1,33 @@
+# GhostBackup Central Console configuration.
+# Copy to console.yaml and keep this file private. In production, PostgreSQL is
+# required. Environment variables with the GHOSTBACKUP_CONSOLE_ prefix override
+# values in this file.
+#
+# Example PostgreSQL URL:
+# database_url: "postgresql+psycopg://ghostbackup:strong-password@127.0.0.1:5432/ghostbackup"
+database_url: ""
+
+# Bind address. Keep 127.0.0.1 behind a reverse proxy, or use 0.0.0.0 only when
+# you protect the port with a firewall.
+host: "127.0.0.1"
+port: 8780
+
+# Optional direct TLS. Leave blank when a reverse proxy terminates HTTPS.
+tls_cert: ""
+tls_key: ""
+
+# Fernet secret key used to encrypt SMTP passwords and other secrets in the DB.
+# Generate one with:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+secret_key: ""
+
+# Required for the first-run setup page. If blank, the console generates one
+# and writes it to backend/config/console.setup.token on first start.
+setup_token: ""
+
+# Trust X-Forwarded-For from a reverse proxy for rate limits and audit logs.
+# Leave false when clients connect directly to the console.
+trust_proxy: false
+
+# Built console UI directory. Leave blank to use the repository console-dist.
+dist_dir: ""

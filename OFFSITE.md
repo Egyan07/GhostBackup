@@ -1,6 +1,6 @@
 # Offsite Backup Guide
 
-No configuration needed. Everything here works with your existing GhostBackup setup.
+GhostBackup has a built-in cloud sync and a built-in offline drive copy. The other options here work with your existing setup and need no extra software.
 
 ---
 
@@ -37,7 +37,26 @@ You are not uploading sensitive data to the cloud. You are uploading encrypted d
 
 ---
 
-## Option A: Cloud sync (OneDrive, Dropbox, Google Drive)
+## Option A: Built-in S3-compatible cloud sync
+
+GhostBackup can copy encrypted files and chunks to S3-compatible storage such as Backblaze B2, Cloudflare R2, Wasabi, AWS S3 or MinIO.
+
+### Steps
+
+1. Turn on backup encryption. Cloud sync requires it.
+2. Create a bucket and an access key at your provider.
+3. Open **Backup Config → Offsite cloud backup**. Enter the endpoint, region, bucket, prefix and access key. Enter the secret key and save. The secret is stored in Windows Credential Manager.
+4. Click **Test connection**, then run a sync.
+
+### Things to know
+
+- `cloud.lock_days` (30 by default) stops cloud sync from deleting objects newer than that window. Set a bucket Object Lock or retention rule at your provider for true immutability. The app cannot enforce provider-side Object Lock.
+- Pruning removes cloud objects too when they fall outside the lock window and no local backup uses them.
+- Use `https://` endpoints. `allow_http` is only for local tests.
+
+---
+
+## Option B: Cloud sync (OneDrive, Dropbox, Google Drive)
 
 This is the simplest approach. Point your existing cloud sync client at your GhostBackup folder.
 
@@ -59,13 +78,15 @@ This is the simplest approach. Point your existing cloud sync client at your Gho
 
 ---
 
-## Option B: USB drive rotation
+## Option C: USB drive rotation
 
 Use this if you want a physical offsite copy without any cloud service.
 
 ### Steps
 
-Robocopy is a built-in Windows tool that copies and keeps folders in sync. It needs no install.
+GhostBackup can do this copy for you: open **Settings → Ransomware protection & offline copy**, turn on **Offline drive copy**, and set the folder on the removable drive. After each successful run, the app copies the encrypted store, verifies the manifest, and ejects the drive.
+
+To copy by hand, use Robocopy, a built-in Windows tool that copies and keeps folders in sync. It needs no install.
 
 1. Get one or two USB external drives. An SSD is best.
 2. Plug in the drive.
@@ -91,7 +112,7 @@ If you have two drives, rotate them so one drive is always offsite.
 
 ---
 
-## Option C: Copy to a second machine on the network
+## Option D: Copy to a second machine on the network
 
 Use this if your office has a second PC, server, or NAS.
 
@@ -145,7 +166,7 @@ No. They are encrypted with AES-256-GCM. Without your key, they are random data.
 All backups become permanently unrecoverable. Keep the key somewhere safe.
 
 **Do I need to change any GhostBackup settings?**
-No. This works with your existing setup.
+For the built-in cloud sync or offline copy, yes: turn them on and set the target. The other options work with your existing setup.
 
 **How much cloud storage do I need?**
 About the same as your backup SSD usage.

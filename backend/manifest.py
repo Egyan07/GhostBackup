@@ -51,9 +51,31 @@ class ManifestDB:
         """Path to the SQLite database file."""
         return self._path
 
+    def backup_to(self, destination: Path) -> None:
+        """Write a consistent snapshot of the live database using SQLite backup API."""
+        destination = Path(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        tmp = destination.with_name(destination.name + ".ghosttmp")
+        with self._lock:
+            dest_conn = sqlite3.connect(str(tmp))
+            try:
+                self._conn.backup(dest_conn)
+            finally:
+                dest_conn.close()
+        try:
+            with open(tmp, "rb+") as handle:
+                os.fsync(handle.fileno())
+            os.replace(str(tmp), str(destination))
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 8
+    _SCHEMA_VERSION = 10
 
     def _migrate(self) -> None:
         with self._lock:
@@ -119,6 +141,7 @@ class ManifestDB:
                 CREATE INDEX IF NOT EXISTS idx_files_run      ON files(run_id);
                 CREATE INDEX IF NOT EXISTS idx_files_source   ON files(source_label);
                 CREATE INDEX IF NOT EXISTS idx_files_orig     ON files(original_path);
+                CREATE INDEX IF NOT EXISTS idx_files_versions ON files(source_label, original_path, id DESC);
                 CREATE INDEX IF NOT EXISTS idx_logs_run       ON logs(run_id);
                 CREATE INDEX IF NOT EXISTS idx_logs_level     ON logs(level);
                 CREATE INDEX IF NOT EXISTS idx_runs_status    ON runs(status);
@@ -280,6 +303,64 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 8")
                 self._conn.commit()
                 logger.info("DB migrated to schema v8 (chunk store)")
+                current = 8
+
+            if current < 9:
+                # v9: canary files and ransomware pause state
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS canaries (
+                        source_label    TEXT PRIMARY KEY,
+                        path            TEXT NOT NULL,
+                        expected_hash   TEXT NOT NULL,
+                        created_at      TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS security_state (
+                        key     TEXT PRIMARY KEY,
+                        value   TEXT NOT NULL
+                    );
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 9")
+                self._conn.commit()
+                logger.info("DB migrated to schema v9 (canaries, security_state)")
+                current = 9
+
+            if current < 10:
+                # v10: full disk images and their chunk references
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS images (
+                        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at        TEXT NOT NULL,
+                        finished_at       TEXT,
+                        status            TEXT NOT NULL DEFAULT 'running',
+                        source_disk       INTEGER,
+                        disk_model        TEXT,
+                        disk_serial       TEXT,
+                        disk_size         INTEGER NOT NULL DEFAULT 0,
+                        sector_size       INTEGER NOT NULL DEFAULT 512,
+                        partition_style   TEXT,
+                        partitions_json   TEXT,
+                        recipe_path       TEXT,
+                        chunks_count      INTEGER NOT NULL DEFAULT 0,
+                        data_bytes        INTEGER NOT NULL DEFAULT 0,
+                        stored_bytes      INTEGER NOT NULL DEFAULT 0,
+                        duration_seconds  INTEGER,
+                        error             TEXT,
+                        verified_at       TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS image_chunks (
+                        image_id        INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+                        seq             INTEGER NOT NULL,
+                        chunk_hash      TEXT NOT NULL,
+                        key_fingerprint TEXT NOT NULL,
+                        chunk_size      INTEGER NOT NULL,
+                        PRIMARY KEY (image_id, seq)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_image_chunks_lookup
+                        ON image_chunks(chunk_hash, key_fingerprint);
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 10")
+                self._conn.commit()
+                logger.info("DB migrated to schema v10 (images)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -479,7 +560,152 @@ class ManifestDB:
                        SELECT 1 FROM file_chunks fc
                        WHERE fc.chunk_hash = c.hash
                          AND fc.key_fingerprint = c.key_fingerprint
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM image_chunks ic
+                       WHERE ic.chunk_hash = c.hash
+                         AND ic.key_fingerprint = c.key_fingerprint
                    )"""
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ── Full disk images ──────────────────────────────────────────────────────
+
+    def create_image(
+        self,
+        source_disk: int,
+        disk_model: str,
+        disk_serial: str,
+        disk_size: int,
+        sector_size: int,
+        partition_style: str,
+        partitions: list[dict],
+    ) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                """INSERT INTO images
+                    (created_at, status, source_disk, disk_model, disk_serial,
+                     disk_size, sector_size, partition_style, partitions_json)
+                   VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    int(source_disk),
+                    str(disk_model),
+                    str(disk_serial),
+                    int(disk_size),
+                    int(sector_size),
+                    str(partition_style),
+                    json.dumps(partitions),
+                ),
+            )
+            self._conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def add_image_chunks(self, image_id: int, chunks: list[dict]) -> None:
+        if not chunks:
+            return
+        rows = [
+            (
+                int(image_id),
+                index,
+                str(chunk["hash"]),
+                str(chunk["key_fingerprint"]),
+                int(chunk["size"]),
+            )
+            for index, chunk in enumerate(chunks)
+        ]
+        with self._lock:
+            self._conn.executemany(
+                """INSERT OR REPLACE INTO image_chunks
+                    (image_id, seq, chunk_hash, key_fingerprint, chunk_size)
+                   VALUES (?, ?, ?, ?, ?)""",
+                rows,
+            )
+            self._conn.commit()
+
+    def finalize_image(
+        self,
+        image_id: int,
+        *,
+        status: str,
+        recipe_path: str = "",
+        chunks_count: int = 0,
+        data_bytes: int = 0,
+        stored_bytes: int = 0,
+        duration_seconds: int = 0,
+        error: str = "",
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """UPDATE images SET
+                    finished_at = ?, status = ?, recipe_path = ?, chunks_count = ?,
+                    data_bytes = ?, stored_bytes = ?, duration_seconds = ?, error = ?
+                   WHERE id = ?""",
+                (
+                    datetime.now(timezone.utc).isoformat(),
+                    status,
+                    recipe_path,
+                    int(chunks_count),
+                    int(data_bytes),
+                    int(stored_bytes),
+                    int(duration_seconds),
+                    error,
+                    int(image_id),
+                ),
+            )
+            self._conn.commit()
+
+    def set_image_verified(self, image_id: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE images SET verified_at = ? WHERE id = ?",
+                (datetime.now(timezone.utc).isoformat(), int(image_id)),
+            )
+            self._conn.commit()
+
+    @staticmethod
+    def _format_image_row(row: dict) -> dict:
+        row["partitions"] = []
+        raw = row.get("partitions_json")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    row["partitions"] = parsed
+            except (TypeError, json.JSONDecodeError):
+                pass
+        row["size_human"] = _fmt_bytes(int(row.get("disk_size") or 0))
+        row["data_human"] = _fmt_bytes(int(row.get("data_bytes") or 0))
+        return row
+
+    def get_image(self, image_id: int) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM images WHERE id = ?", (int(image_id),)
+            ).fetchone()
+        return self._format_image_row(dict(row)) if row else None
+
+    def list_images(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM images ORDER BY created_at DESC, id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [self._format_image_row(dict(r)) for r in rows]
+
+    def get_successful_images_for_cloud(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM images WHERE status = 'success' ORDER BY id"
+            ).fetchall()
+        return [self._format_image_row(dict(r)) for r in rows]
+
+    def get_image_chunks(self, image_id: int) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT seq, chunk_hash, key_fingerprint, chunk_size AS size "
+                "FROM image_chunks WHERE image_id = ? ORDER BY seq",
+                (int(image_id),),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -545,7 +771,8 @@ class ManifestDB:
         source file, and no other row still points at this stored path."""
         with self._lock:
             rows = self._conn.execute(
-                """SELECT f.backup_path, f.secondary_path, f.size, f.storage_format, r.started_at
+                """SELECT f.id AS file_id, f.original_path, f.backup_path,
+                          f.secondary_path, f.size, f.storage_format, r.started_at
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ?
@@ -564,6 +791,71 @@ class ManifestDB:
                 (source_label, older_than_date),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_versioned_files(
+        self,
+        search: Optional[str] = None,
+        library: Optional[str] = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[dict]:
+        """Return the latest version of each backed-up file, with its version count."""
+        conditions = ["r.status != 'failed'"]
+        params: list = []
+        if library:
+            conditions.append("f.source_label = ?")
+            params.append(library)
+        if search:
+            needle = f"%{_escape_like(search)}%"
+            conditions.append(
+                "(f.name LIKE ? ESCAPE '\\' OR f.original_path LIKE ? ESCAPE '\\')"
+            )
+            params.extend([needle, needle])
+        params.extend([int(limit), int(offset)])
+        where = " AND ".join(conditions)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""SELECT f.id AS file_id, f.run_id, f.source_label, f.name,
+                           f.original_path, f.size, f.xxhash, f.last_modified,
+                           f.transferred_at, f.key_fingerprint, f.storage_format,
+                           r.started_at AS backed_up_at, r.status AS run_status,
+                           (SELECT COUNT(*) FROM files f2
+                            JOIN runs r2 ON r2.id = f2.run_id
+                            WHERE f2.source_label = f.source_label
+                              AND f2.original_path = f.original_path
+                              AND r2.status != 'failed') AS version_count
+                    FROM files f
+                    JOIN runs r ON r.id = f.run_id
+                    WHERE {where}
+                      AND f.id = (
+                          SELECT MAX(f3.id) FROM files f3
+                          JOIN runs r3 ON r3.id = f3.run_id
+                          WHERE f3.source_label = f.source_label
+                            AND f3.original_path = f.original_path
+                            AND r3.status != 'failed'
+                      )
+                    ORDER BY r.started_at DESC, f.id DESC
+                    LIMIT ? OFFSET ?""",
+                tuple(params),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_file_versions(self, source_label: str, original_path: str) -> list[dict]:
+        """Return every saved version of one file, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT f.id AS file_id, f.run_id, f.source_label, f.name,
+                          f.original_path, f.size, f.xxhash, f.last_modified,
+                          f.transferred_at, f.key_fingerprint, f.storage_format,
+                          r.started_at AS backed_up_at, r.status AS run_status
+                   FROM files f
+                   JOIN runs r ON r.id = f.run_id
+                   WHERE f.source_label = ? AND f.original_path = ?
+                     AND r.status != 'failed'
+                   ORDER BY r.started_at DESC, f.id DESC""",
+                (source_label, original_path),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_latest_backed_up_files_for_source(self, source_label: str) -> list[dict]:
         """
@@ -744,15 +1036,7 @@ class ManifestDB:
 
     def snapshot_to(self, destination: Path) -> None:
         """Write a consistent copy of the manifest database to another path."""
-        destination = Path(destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            target = sqlite3.connect(str(destination))
-            try:
-                self._conn.backup(target)
-                target.commit()
-            finally:
-                target.close()
+        self.backup_to(destination)
 
     def get_latest_successful_run(self) -> Optional[dict]:
         with self._lock:
@@ -786,6 +1070,77 @@ class ManifestDB:
                 "SELECT * FROM verify_runs ORDER BY ran_at DESC, id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row else None
+
+    # ── Security state and canary files ──────────────────────────────────────
+
+    def get_canary(self, source_label: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT source_label, path, expected_hash, created_at "
+                "FROM canaries WHERE source_label = ?",
+                (source_label,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_canary(self, source_label: str, path: str, expected_hash: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO canaries (source_label, path, expected_hash, created_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(source_label) DO UPDATE SET
+                     path = excluded.path,
+                     expected_hash = excluded.expected_hash,
+                     created_at = excluded.created_at""",
+                (
+                    source_label,
+                    path,
+                    expected_hash,
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+            self._conn.commit()
+
+    def get_security_state(self, key: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM security_state WHERE key = ?", (key,)
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, json.JSONDecodeError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def set_security_state(self, key: str, value: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO security_state (key, value) VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                (key, json.dumps(value)),
+            )
+            self._conn.commit()
+
+    def delete_security_state(self, key: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM security_state WHERE key = ?", (key,))
+            self._conn.commit()
+
+    def get_last_successful_source_paths(self, source_label: str) -> list[str]:
+        """Paths backed up for one source in its latest successful run."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT original_path FROM files
+                   WHERE source_label = ? AND run_id = (
+                       SELECT f2.run_id FROM files f2
+                       JOIN runs r2 ON r2.id = f2.run_id
+                       WHERE f2.source_label = ? AND r2.status = 'success'
+                       ORDER BY f2.run_id DESC LIMIT 1
+                   )""",
+                (source_label, source_label),
+            ).fetchall()
+        return [str(r["original_path"]) for r in rows if r["original_path"]]
 
     # ── Alerts ────────────────────────────────────────────────────────────────
 

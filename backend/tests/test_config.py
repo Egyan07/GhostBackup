@@ -425,3 +425,105 @@ def test_update_retention_can_turn_auto_prune_off(cfg):
         "auto_prune": False,
     })
     assert cfg.retention_auto_prune is False
+
+
+def test_default_all_versions_days(cfg):
+    assert cfg.retention_all_versions_days == 30
+
+
+def test_default_fast_watcher(cfg):
+    assert cfg.watcher_enabled is True
+    assert cfg.watcher_debounce_seconds == 5
+    assert cfg.watcher_cooldown_seconds == 30
+
+
+def test_watcher_enabled_persists(tmp_path):
+    cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+    assert cfg.update({"watcher_enabled": False}) == []
+    reloaded = ConfigManager(config_path=tmp_path / "config.yaml")
+    assert reloaded.watcher_enabled is False
+    with pytest.raises(ValueError, match="watcher_enabled"):
+        cfg.update({"watcher_enabled": "no"})
+
+
+def test_update_retention_all_versions_days(cfg):
+    cfg.update_retention({
+        "daily_days": 365, "weekly_days": 2555, "guard_days": 7,
+        "all_versions_days": 14,
+    })
+    assert cfg.retention_all_versions_days == 14
+
+
+def test_update_retention_rejects_bad_all_versions_days(cfg):
+    with pytest.raises(ValueError, match="all_versions_days"):
+        cfg.update_retention({
+            "daily_days": 365, "weekly_days": 2555, "guard_days": 7,
+            "all_versions_days": 0,
+        })
+    with pytest.raises(ValueError, match="all_versions_days"):
+        cfg.update_retention({
+            "daily_days": 365, "weekly_days": 2555, "guard_days": 7,
+            "all_versions_days": 400,
+        })
+
+
+# ── Central console agent settings ────────────────────────────────────────────
+
+class TestConsoleConfig:
+    def test_defaults_and_properties(self, tmp_path):
+        cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+        assert cfg.console_enabled is False
+        assert cfg.console_url == ""
+        assert cfg.console_agent_name == ""
+        assert cfg.console_allow_http is False
+        assert cfg.console_interval_seconds == 60
+        assert cfg.console_agent_token == ""
+
+    def test_update_console_settings(self, tmp_path):
+        cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+        cfg.update({
+            "console_enabled": True,
+            "console_url": "https://console.example.com/",
+            "console_agent_name": "Front Desk",
+            "console_interval_seconds": 30,
+        })
+        reloaded = ConfigManager(config_path=tmp_path / "config.yaml")
+        assert reloaded.console_enabled is True
+        assert reloaded.console_url == "https://console.example.com"
+        assert reloaded.console_agent_name == "Front Desk"
+        assert reloaded.console_interval_seconds == 30
+
+    def test_http_url_requires_allow_http(self, tmp_path):
+        cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+        with pytest.raises(ValueError, match="http://"):
+            cfg.update({"console_url": "http://127.0.0.1:8780"})
+        cfg.update({"console_url": "http://127.0.0.1:8780/", "console_allow_http": True})
+        assert cfg.console_url == "http://127.0.0.1:8780"
+        assert cfg.console_allow_http is True
+
+    def test_invalid_console_values_rejected(self, tmp_path):
+        cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+        for updates in (
+            {"console_url": "ftp://console"},
+            {"console_enabled": "yes"},
+            {"console_allow_http": 1},
+            {"console_agent_name": 123},
+            {"console_agent_name": "x" * 81},
+            {"console_interval_seconds": 5},
+            {"console_interval_seconds": 4000},
+            {"console_interval_seconds": True},
+        ):
+            with pytest.raises(ValueError):
+                cfg.update(updates)
+
+    def test_interval_clamped_when_loaded_from_file(self, tmp_path):
+        path = tmp_path / "config.yaml"
+        path.write_text("console:\n  interval_seconds: 2\n", encoding="utf-8")
+        cfg = ConfigManager(config_path=path)
+        assert cfg.console_interval_seconds == 15
+        path.write_text("console:\n  interval_seconds: 99999\n", encoding="utf-8")
+        cfg2 = ConfigManager(config_path=path)
+        assert cfg2.console_interval_seconds == 3600
+        path.write_text("console:\n  interval_seconds: nope\n", encoding="utf-8")
+        cfg3 = ConfigManager(config_path=path)
+        assert cfg3.console_interval_seconds == 60

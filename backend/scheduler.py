@@ -275,6 +275,9 @@ class BackupScheduler:
             return
 
         try:
+            security = self._manifest_ref.get_security_state("ransomware_pause")
+            if isinstance(security, dict) and security.get("paused") is True:
+                return
             last = self._manifest_ref.get_latest_successful_run()
             if not last:
                 return

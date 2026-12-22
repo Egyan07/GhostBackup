@@ -52,6 +52,7 @@ export interface CloudConfig {
   path_style?: boolean;
   allow_http?: boolean;
   sync_after_backup?: boolean;
+  lock_days?: number;
 }
 
 export interface CloudSyncResult {
@@ -59,6 +60,7 @@ export interface CloudSyncResult {
   uploaded_files: number;
   uploaded_manifest: boolean;
   deleted: number;
+  locked_kept?: number;
   bytes_uploaded: number;
   chunks?: number;
   files?: number;
@@ -83,6 +85,7 @@ export interface CloudStatus {
   path_style: boolean;
   allow_http: boolean;
   sync_after_backup: boolean;
+  lock_days?: number;
   syncing: boolean;
   started_at?: string | null;
   last_sync?: string | null;
@@ -90,11 +93,83 @@ export interface CloudStatus {
   last_error?: string | null;
 }
 
+export interface SecurityConfig {
+  ransomware_guard?: boolean;
+  mass_change_guard?: boolean;
+  ransom_extensions?: boolean;
+  canary_files?: boolean;
+  mass_change_percent?: number;
+  mass_change_min_files?: number;
+}
+
+export interface OfflineConfig {
+  enabled?: boolean;
+  path?: string;
+  auto_eject?: boolean;
+}
+
+export interface SecurityGuardStatus {
+  enabled: boolean;
+  mass_change_guard: boolean;
+  ransom_extensions: boolean;
+  canary_files: boolean;
+  mass_change_percent: number;
+  mass_change_min_files: number;
+}
+
+export interface SecurityPause {
+  paused?: boolean;
+  reason?: string;
+  reasons?: string[];
+  source_label?: string;
+  run_id?: number | null;
+  detected_at?: string;
+}
+
+export interface OfflineCopyResult {
+  copied: number;
+  deleted: number;
+  skipped: number;
+  bytes_copied: number;
+  bytes_human?: string;
+  files?: number;
+  target?: string;
+  manifest_saved?: boolean;
+  ejected?: boolean;
+  eject_error?: string | null;
+  copied_at?: string;
+}
+
+export interface OfflineStatus {
+  enabled: boolean;
+  path: string;
+  auto_eject: boolean;
+  connected: boolean;
+  engine_available: boolean;
+  reason: string;
+  marker?: string;
+  copying: boolean;
+  started_at?: string | null;
+  last_copy?: string | null;
+  last_result?: OfflineCopyResult | null;
+  last_error?: string | null;
+}
+
+export interface SecurityStatus {
+  paused: boolean;
+  pause: SecurityPause | null;
+  engine_available: boolean;
+  canary_filename?: string;
+  guard: SecurityGuardStatus;
+  offline: OfflineStatus;
+}
+
 export interface DashboardProtection {
   encryption_enabled: boolean;
   secondary_ssd: boolean;
   vss?: VssStatus;
   cloud?: CloudStatus;
+  ransomware?: SecurityStatus;
   last_verify: {
     ran_at: string;
     verified: number;
@@ -177,6 +252,8 @@ export interface BackupConfig {
   smtp?: SmtpConfig;
   retention?: RetentionConfig;
   cloud?: CloudConfig;
+  security?: SecurityConfig;
+  offline?: OfflineConfig;
 }
 
 export interface SourceFolder {
@@ -195,6 +272,7 @@ export interface SmtpConfig {
 
 export interface RetentionConfig {
   daily_days?: number;
+  all_versions_days?: number;
   weekly_days?: number;
   compliance_years?: number;
   guard_days?: number;
@@ -207,6 +285,165 @@ export interface RunFile {
   size?: number;
   source_label?: string;
   backup_path?: string;
+}
+
+export interface FileVersion {
+  file_id: number;
+  run_id: number;
+  source_label: string;
+  name: string;
+  original_path: string;
+  size: number;
+  xxhash?: string;
+  last_modified?: number;
+  transferred_at?: string;
+  storage_format?: string;
+  backed_up_at: string;
+  run_status?: string;
+}
+
+export interface VersionedFile extends FileVersion {
+  version_count: number;
+}
+
+export interface DiskPartition {
+  number: number;
+  offset: number;
+  size: number;
+  drive: string;
+  type: string;
+}
+
+export interface DiskInfo {
+  disk: number;
+  model: string;
+  serial: string;
+  size: number;
+  sector_size: number;
+  is_system: boolean;
+  partition_style: string;
+  partitions: DiskPartition[];
+}
+
+export interface ImageRecord {
+  id: number;
+  created_at: string;
+  finished_at?: string | null;
+  status: string;
+  source_disk?: number | null;
+  disk_model?: string;
+  disk_serial?: string;
+  disk_size: number;
+  sector_size: number;
+  partition_style?: string;
+  partitions?: DiskPartition[];
+  recipe_path?: string;
+  chunks_count: number;
+  data_bytes: number;
+  stored_bytes: number;
+  duration_seconds?: number | null;
+  error?: string;
+  verified_at?: string | null;
+  size_human?: string;
+  data_human?: string;
+}
+
+export interface ImageJobState {
+  running: boolean;
+  image_id: number | null;
+  phase: string | null;
+  bytes_done: number;
+  bytes_total: number;
+  started_at?: string | null;
+  last_result?: ImageRecord | null;
+  last_error?: string | null;
+}
+
+export interface ImagesStatus {
+  images: ImageRecord[];
+  disks: DiskInfo[];
+  disk_error?: string;
+  helper_available: boolean;
+  engine_available: boolean;
+  paused: boolean;
+  state: ImageJobState;
+}
+
+export interface ImageVerifyResult {
+  image_id: number;
+  verified: boolean;
+  chunks: number;
+  data_bytes: number;
+  data_human: string;
+}
+
+export interface ImageRestoreResult {
+  image_id: number;
+  restored_bytes: number;
+  restored_human: string;
+  target_size: number;
+  path?: string;
+  image?: ImageRecord;
+}
+
+export interface AdkStatus {
+  available: boolean;
+  platform_supported: boolean;
+  root: string;
+  copype: string;
+  make_winpe_media: string;
+  dism: string;
+  tool_available: boolean;
+  tool_path: string;
+  tool_error: string;
+  install_url: string;
+  message: string;
+  default_iso_path: string;
+  min_usb_bytes: number;
+}
+
+export interface RecoveryDrive {
+  disk: number;
+  drive_letter: string;
+  model: string;
+  size: number;
+  partition_size: number;
+  label: string;
+  bus_type: string;
+  is_system: boolean;
+  is_boot: boolean;
+}
+
+export interface RecoveryMediaResult {
+  mode: string;
+  drive_letter: string;
+  iso_path: string;
+  work_dir: string;
+  log_path: string;
+  log_tail: string[];
+}
+
+export interface RecoveryMediaState {
+  running: boolean;
+  mode: string | null;
+  drive_letter: string | null;
+  iso_path: string | null;
+  phase: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_result: RecoveryMediaResult | null;
+  last_error: string | null;
+  log_path: string | null;
+}
+
+export interface RecoveryMediaStatus {
+  adk: AdkStatus;
+  tool_available: boolean;
+  tool_error: string;
+  drives: RecoveryDrive[];
+  drive_error: string;
+  state: RecoveryMediaState;
+  log_tail: string[];
 }
 
 export interface RestoreResult {

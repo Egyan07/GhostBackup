@@ -14,6 +14,8 @@ use pyo3::types::PyBytes;
 use sha2::{Digest, Sha256};
 
 mod cloud;
+mod guard;
+mod offline;
 use cloud::S3Client;
 
 const GEAR_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -54,11 +56,7 @@ pub struct Chunk {
     pub data: Vec<u8>,
 }
 
-/// Streaming content-defined chunk reader. Memory stays bounded by max chunk size.
-pub struct ChunkReader<R: Read> {
-    reader: R,
-    buffer: Vec<u8>,
-    eof: bool,
+struct ChunkParams {
     min_size: usize,
     avg_size: usize,
     max_size: usize,
@@ -66,8 +64,8 @@ pub struct ChunkReader<R: Read> {
     mask_large: u64,
 }
 
-impl<R: Read> ChunkReader<R> {
-    pub fn new(reader: R, avg_size: usize) -> Result<Self, String> {
+impl ChunkParams {
+    fn new(avg_size: usize) -> Result<Self, String> {
         if !(MIN_AVG_SIZE..=MAX_AVG_SIZE).contains(&avg_size) {
             return Err(format!(
                 "avg_size must be between {} and {} bytes",
@@ -92,9 +90,6 @@ impl<R: Read> ChunkReader<R> {
             0
         };
         Ok(Self {
-            reader,
-            buffer: Vec::with_capacity(max + READ_BLOCK),
-            eof: false,
             min_size: min,
             avg_size: avg,
             max_size: max,
@@ -102,11 +97,63 @@ impl<R: Read> ChunkReader<R> {
             mask_large,
         })
     }
+}
+
+fn find_cut(buffer: &[u8], eof: bool, params: &ChunkParams) -> Option<usize> {
+    let limit = buffer.len().min(params.max_size);
+    if limit == 0 {
+        return None;
+    }
+    let table = gear_table();
+    let mut hash = 0u64;
+    for (i, &byte) in buffer[..limit].iter().enumerate() {
+        let pos = i + 1;
+        hash = (hash << 1).wrapping_add(table[byte as usize]);
+        if pos < params.min_size {
+            continue;
+        }
+        let mask = if pos < params.avg_size {
+            params.mask_small
+        } else {
+            params.mask_large
+        };
+        if hash & mask == 0 {
+            return Some(pos);
+        }
+    }
+    if buffer.len() >= params.max_size {
+        return Some(params.max_size);
+    }
+    if eof {
+        return Some(buffer.len());
+    }
+    None
+}
+
+/// Streaming content-defined chunk reader. Memory stays bounded by max chunk size.
+pub struct ChunkReader<R: Read> {
+    reader: R,
+    buffer: Vec<u8>,
+    eof: bool,
+    params: ChunkParams,
+}
+
+impl<R: Read> ChunkReader<R> {
+    pub fn new(reader: R, avg_size: usize) -> Result<Self, String> {
+        let params = ChunkParams::new(avg_size)?;
+        let capacity = params.max_size + READ_BLOCK;
+        Ok(Self {
+            reader,
+            buffer: Vec::with_capacity(capacity),
+            eof: false,
+            params,
+        })
+    }
 
     fn fill(&mut self) -> std::io::Result<()> {
         let mut block = [0u8; READ_BLOCK];
-        while !self.eof && self.buffer.len() < self.max_size {
-            let want = READ_BLOCK.min(self.max_size - self.buffer.len());
+        while !self.eof && self.buffer.len() < self.params.max_size {
+            let want = READ_BLOCK.min(self.params.max_size - self.buffer.len());
             let n = self.reader.read(&mut block[..want])?;
             if n == 0 {
                 self.eof = true;
@@ -117,49 +164,80 @@ impl<R: Read> ChunkReader<R> {
         Ok(())
     }
 
-    fn find_cut(&self) -> Option<usize> {
-        let limit = self.buffer.len().min(self.max_size);
-        if limit == 0 {
-            return None;
-        }
-        let table = gear_table();
-        let mut hash = 0u64;
-        for (i, &byte) in self.buffer[..limit].iter().enumerate() {
-            let pos = i + 1;
-            hash = (hash << 1).wrapping_add(table[byte as usize]);
-            if pos < self.min_size {
-                continue;
-            }
-            let mask = if pos < self.avg_size {
-                self.mask_small
-            } else {
-                self.mask_large
-            };
-            if hash & mask == 0 {
-                return Some(pos);
-            }
-        }
-        if self.buffer.len() >= self.max_size {
-            return Some(self.max_size);
-        }
-        if self.eof {
-            return Some(self.buffer.len());
-        }
-        None
-    }
-
     pub fn next_chunk(&mut self) -> std::io::Result<Option<Chunk>> {
         loop {
             self.fill()?;
             if self.buffer.is_empty() {
                 return Ok(None);
             }
-            if let Some(cut) = self.find_cut() {
+            if let Some(cut) = find_cut(&self.buffer, self.eof, &self.params) {
                 let data: Vec<u8> = self.buffer.drain(..cut).collect();
                 let hash = sha256_hex(&data);
                 return Ok(Some(Chunk { hash, data }));
             }
         }
+    }
+}
+
+/// Chunk stream that accepts data in pieces instead of reading a file.
+#[pyclass]
+struct ChunkStream {
+    buffer: Vec<u8>,
+    params: ChunkParams,
+    finished: bool,
+}
+
+impl ChunkStream {
+    fn drain_chunks(
+        &mut self,
+        py: Python<'_>,
+        eof: bool,
+    ) -> PyResult<Vec<(String, Py<PyBytes>)>> {
+        let mut out = Vec::new();
+        loop {
+            if self.buffer.is_empty() {
+                break;
+            }
+            let cut = match find_cut(&self.buffer, eof, &self.params) {
+                Some(cut) => cut,
+                None => break,
+            };
+            let data: Vec<u8> = self.buffer.drain(..cut).collect();
+            let hash = sha256_hex(&data);
+            out.push((hash, PyBytes::new(py, &data).unbind()));
+        }
+        Ok(out)
+    }
+}
+
+#[pymethods]
+impl ChunkStream {
+    #[new]
+    #[pyo3(signature = (avg_size=524288))]
+    fn new(avg_size: usize) -> PyResult<Self> {
+        let params = ChunkParams::new(avg_size).map_err(PyValueError::new_err)?;
+        let capacity = params.max_size;
+        Ok(Self {
+            buffer: Vec::with_capacity(capacity),
+            params,
+            finished: false,
+        })
+    }
+
+    fn feed(&mut self, py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Vec<(String, Py<PyBytes>)>> {
+        if self.finished {
+            return Err(PyValueError::new_err("Chunk stream is already finished"));
+        }
+        self.buffer.extend_from_slice(data.as_bytes());
+        self.drain_chunks(py, false)
+    }
+
+    fn finish(&mut self, py: Python<'_>) -> PyResult<Vec<(String, Py<PyBytes>)>> {
+        if self.finished {
+            return Ok(Vec::new());
+        }
+        self.finished = true;
+        self.drain_chunks(py, true)
     }
 }
 
@@ -229,9 +307,15 @@ fn decompress_zstd(
 #[pymodule]
 fn ghostbackup_storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FileChunker>()?;
+    m.add_class::<ChunkStream>()?;
     m.add_class::<S3Client>()?;
     m.add_function(wrap_pyfunction!(compress_zstd, m)?)?;
     m.add_function(wrap_pyfunction!(decompress_zstd, m)?)?;
+    m.add_function(wrap_pyfunction!(guard::evaluate_guard, m)?)?;
+    m.add_function(wrap_pyfunction!(guard::canary_create, m)?)?;
+    m.add_function(wrap_pyfunction!(guard::canary_check, m)?)?;
+    m.add_function(wrap_pyfunction!(offline::sync_tree, m)?)?;
+    m.add_function(wrap_pyfunction!(offline::eject_drive, m)?)?;
     m.add("__version__", "1")?;
     Ok(())
 }
@@ -294,6 +378,44 @@ mod tests {
     fn rejects_bad_average_size() {
         assert!(ChunkReader::new(Cursor::new(Vec::<u8>::new()), 100).is_err());
         assert!(ChunkReader::new(Cursor::new(Vec::<u8>::new()), MAX_AVG_SIZE * 2).is_err());
+    }
+
+    #[test]
+    fn chunk_stream_matches_reader_across_uneven_feeds() {
+        let data = sample_data(300_000);
+        let mut reader = ChunkReader::new(Cursor::new(data.clone()), 8192).unwrap();
+        let mut expected = Vec::new();
+        while let Some(chunk) = reader.next_chunk().unwrap() {
+            expected.push((chunk.hash, chunk.data));
+        }
+
+        let params = ChunkParams::new(8192).unwrap();
+        let mut stream = ChunkStream {
+            buffer: Vec::new(),
+            params,
+            finished: false,
+        };
+        let mut actual: Vec<(String, Vec<u8>)> = Vec::new();
+        for piece in data.chunks(7777) {
+            let mut buffer = vec![0u8; piece.len()];
+            buffer.copy_from_slice(piece);
+            while let Some(cut) = find_cut(&stream.buffer, false, &stream.params) {
+                // Simulate feed without Python: pull complete chunks out.
+                let bytes: Vec<u8> = stream.buffer.drain(..cut).collect();
+                actual.push((sha256_hex(&bytes), bytes));
+            }
+            stream.buffer.extend_from_slice(&buffer);
+            while let Some(cut) = find_cut(&stream.buffer, false, &stream.params) {
+                let bytes: Vec<u8> = stream.buffer.drain(..cut).collect();
+                actual.push((sha256_hex(&bytes), bytes));
+            }
+        }
+        while !stream.buffer.is_empty() {
+            let cut = find_cut(&stream.buffer, true, &stream.params).unwrap();
+            let bytes: Vec<u8> = stream.buffer.drain(..cut).collect();
+            actual.push((sha256_hex(&bytes), bytes));
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]

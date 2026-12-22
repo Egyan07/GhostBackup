@@ -1,13 +1,19 @@
 # Installs or updates the GhostBackupVSS Windows service.
 # Must run as administrator. Called by the NSIS installer and install.bat.
+#
+# The service token is readable only by SYSTEM, Administrators, and members of
+# the local group "GhostBackup Users". The installing user is added by default.
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot 'ghostbackup-vss.exe')
+    [string]$ExePath = (Join-Path $PSScriptRoot 'ghostbackup-vss.exe'),
+    [string[]]$AllowedUser = @()
 )
 
 $ErrorActionPreference = 'Stop'
 $ServiceName = 'GhostBackupVSS'
+$GroupName = 'GhostBackup Users'
 $InstallDir = Join-Path $env:ProgramFiles 'GhostBackupVSS'
 $DataDir = Join-Path $env:ProgramData 'GhostBackup'
+$SnapshotsDir = Join-Path $DataDir 'snapshots'
 $TokenFile = Join-Path $DataDir 'vss.token'
 $StateFile = Join-Path $DataDir 'vss_state.json'
 
@@ -28,6 +34,11 @@ if (-not (Test-Admin)) {
         '-File', ('"' + $PSCommandPath + '"'),
         '-ExePath', ('"' + $fullExe + '"')
     )
+    foreach ($user in $AllowedUser) {
+        if ($user) {
+            $arguments += @('-AllowedUser', ('"' + $user + '"'))
+        }
+    }
     $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $arguments -Wait -PassThru
     exit $process.ExitCode
 }
@@ -37,7 +48,30 @@ if (-not (Test-Path $ExePath)) {
 }
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+New-Item -ItemType Directory -Force -Path $SnapshotsDir | Out-Null
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+if (-not (Get-LocalGroup -Name $GroupName -ErrorAction SilentlyContinue)) {
+    New-LocalGroup -Name $GroupName -Description 'Users allowed to request GhostBackup VSS snapshots.' | Out-Null
+}
+
+if (-not $AllowedUser -or $AllowedUser.Count -eq 0) {
+    $AllowedUser = @([Security.Principal.WindowsIdentity]::GetCurrent().Name)
+}
+foreach ($user in $AllowedUser) {
+    if (-not $user) { continue }
+    try {
+        Add-LocalGroupMember -Group $GroupName -Member $user -ErrorAction Stop
+    } catch {
+        if ($_.Exception.Message -notmatch 'already a member|already exists') {
+            Write-Warning "Could not add $user to $GroupName`: $($_.Exception.Message)"
+        }
+    }
+}
+
+$groupSid = (New-Object System.Security.Principal.NTAccount($GroupName)).Translate(
+    [System.Security.Principal.SecurityIdentifier]
+).Value
 
 if (-not (Test-Path $TokenFile)) {
     $bytes = New-Object byte[] 48
@@ -51,15 +85,16 @@ if (-not (Test-Path $StateFile)) {
     [IO.File]::WriteAllText($StateFile, '[]', (New-Object Text.UTF8Encoding($false)))
 }
 
-# SYSTEM and Administrators get full control. Local users only get read access
-# so the desktop app can authenticate without an administrator prompt.
-$acl = @(
-    '*S-1-5-18:(F)',
-    '*S-1-5-32-544:(F)',
-    '*S-1-5-32-545:(R)'
-)
-& icacls.exe $TokenFile /inheritance:r /grant:r @acl | Out-Null
-& icacls.exe $StateFile /inheritance:r /grant:r '*S-1-5-18:(F)', '*S-1-5-32-544:(F)', '*S-1-5-32-545:(R)' | Out-Null
+# Lock the data folder to SYSTEM and Administrators. Give allowed desktop users
+# read access only to the token and the snapshot folder. State stays private.
+& icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not secure $DataDir" }
+& icacls.exe $SnapshotsDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)(F)' '*S-1-5-32-544:(OI)(CI)(F)' "*$groupSid`:(OI)(CI)(RX)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not secure $SnapshotsDir" }
+& icacls.exe $TokenFile /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' "*$groupSid`:(R)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not secure $TokenFile" }
+& icacls.exe $StateFile /inheritance:r /grant:r '*S-1-5-18:(F)' '*S-1-5-32-544:(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Could not secure $StateFile" }
 
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
@@ -86,3 +121,5 @@ Start-Service -Name $ServiceName -ErrorAction Stop
 (Get-Service -Name $ServiceName).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
 
 Write-Host "GhostBackupVSS service installed and started."
+Write-Host "Allowed VSS users: $($AllowedUser -join ', ')"
+Write-Host "To allow another Windows user, run: Add-LocalGroupMember -Group '$GroupName' -Member 'DOMAIN\User'"

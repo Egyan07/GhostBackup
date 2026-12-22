@@ -54,6 +54,8 @@ npm-debug.log*
 # Rust build output for the VSS service and storage engine
 vss-service/target/
 storage-engine/target/
+imaging-helper/target/
+recovery-tool/target/
 # Built Python extension copied into backend by scripts/build_storage.py
 backend/ghostbackup_storage.*
 
@@ -67,6 +69,9 @@ htmlcov/
 
 # Internal tooling — not for release
 docs/
+.agents/
+.claude/
+skills-lock.json
 
 # mypy type check cache
 backend/.mypy_cache/
@@ -86,3 +91,9 @@ backend/.mypy_cache/
 # Internal design context (kept local, not published)
 PRODUCT.md
 DESIGN.md
+console-dist/
+backend/console.db*
+backend/console.key
+backend/config/console.yaml
+backend/config/console.setup.token
+console.env

@@ -21,7 +21,7 @@ const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const crypto = require("crypto");
-const { spawn, execSync } = require("child_process");
+const { spawn, execSync, execFileSync } = require("child_process");
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const API_PORT = Number(process.env.GHOSTBACKUP_API_PORT || 8765);
@@ -64,26 +64,62 @@ app.on("second-instance", () => {
 });
 
 // ── Windows Startup Registration ──────────────────────────────────────────────
+const STARTUP_RUN_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_SETTINGS_KEY = "HKCU\\Software\\GhostBackup";
+
+function startupDisabledByUser() {
+  try {
+    const output = execFileSync("reg", ["query", STARTUP_SETTINGS_KEY, "/v", "StartupEnabled"], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    return /REG_SZ\s+0\s*$/m.test(output);
+  } catch {
+    return false;
+  }
+}
+
+function setStartupPreference(enabled) {
+  try {
+    execFileSync(
+      "reg",
+      [
+        "add",
+        STARTUP_SETTINGS_KEY,
+        "/v",
+        "StartupEnabled",
+        "/t",
+        "REG_SZ",
+        "/d",
+        enabled ? "1" : "0",
+        "/f",
+      ],
+      { encoding: "utf8", windowsHide: true }
+    );
+  } catch (err) {
+    console.warn("[startup] Could not save startup preference:", err.message);
+  }
+}
+
 function registerWindowsStartup() {
   if (!IS_WIN || IS_DEV) return;
   try {
+    setStartupPreference(true);
     const exePath = process.execPath;
-    const regKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    const appName = "GhostBackup";
     const regValue = `"${exePath}" --startup-minimized`;
     try {
-      const current = execSync(`reg query "${regKey}" /v "${appName}"`, { encoding: "utf8" });
+      const current = execFileSync("reg", ["query", STARTUP_RUN_KEY, "/v", "GhostBackup"], {
+        encoding: "utf8",
+        windowsHide: true,
+      });
       if (current.includes(exePath)) return; // already registered
     } catch {
       // Key doesn't exist yet — fall through to add it
     }
-    // Use /d with the value passed via stdin-style argument to handle spaces in path
-    execSync(
-      `reg add "${regKey}" /v "${appName}" /t REG_SZ /d "${regValue.replace(/"/g, '\\"')}" /f`,
-      {
-        encoding: "utf8",
-        windowsHide: true,
-      }
+    execFileSync(
+      "reg",
+      ["add", STARTUP_RUN_KEY, "/v", "GhostBackup", "/t", "REG_SZ", "/d", regValue, "/f"],
+      { encoding: "utf8", windowsHide: true }
     );
     console.log("[startup] Registered in Windows startup");
   } catch (err) {
@@ -93,9 +129,9 @@ function registerWindowsStartup() {
 
 function unregisterWindowsStartup() {
   if (!IS_WIN) return;
+  setStartupPreference(false);
   try {
-    const regKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    execSync(`reg delete "${regKey}" /v "GhostBackup" /f`, {
+    execFileSync("reg", ["delete", STARTUP_RUN_KEY, "/v", "GhostBackup", "/f"], {
       encoding: "utf8",
       windowsHide: true,
     });
@@ -108,8 +144,7 @@ function unregisterWindowsStartup() {
 function isRegisteredInStartup() {
   if (!IS_WIN || IS_DEV) return false;
   try {
-    const regKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    const result = execSync(`reg query "${regKey}" /v "GhostBackup"`, {
+    const result = execFileSync("reg", ["query", STARTUP_RUN_KEY, "/v", "GhostBackup"], {
       encoding: "utf8",
       windowsHide: true,
     });
@@ -487,7 +522,7 @@ function createTray() {
       ...(IS_WIN
         ? [
             {
-              label: startupEnabled ? "✓ Start with Windows" : "Start with Windows",
+              label: startupEnabled ? "Start with Windows (enabled)" : "Start with Windows",
               click: () => {
                 if (isRegisteredInStartup()) {
                   unregisterWindowsStartup();
@@ -680,7 +715,9 @@ app.whenReady().then(async () => {
   killPortConflict(API_PORT);
 
   createWindow();
-  registerWindowsStartup();
+  if (!IS_DEV && !startupDisabledByUser()) {
+    registerWindowsStartup();
+  }
 
   pythonProcess = spawnPythonBackend();
   if (!pythonProcess) return;

@@ -29,7 +29,7 @@ from chunk_store import (
     storage_available,
     write_recipe,
 )
-from config import ConfigManager
+from config import CANARY_FILENAME, ConfigManager
 from manifest import ManifestDB
 from vss import map_to_shadow
 
@@ -458,7 +458,7 @@ class LocalSyncer:
             rel_path  = entry.relative_to(scan_root)
             rel       = str(rel_path)
             original  = src_path / rel_path
-            if _should_exclude(rel, patterns):
+            if entry.name == CANARY_FILENAME or _should_exclude(rel, patterns):
                 skipped += 1
                 continue
             try:
@@ -538,7 +538,7 @@ class LocalSyncer:
 
     def _chunk_roots(self, recipe_path: Optional[Path] = None) -> list[Path]:
         candidates: list[Path] = []
-        for attr in ("ssd_path", "secondary_ssd_path"):
+        for attr in ("ssd_path", "secondary_ssd_path", "offline_path"):
             value = getattr(self._config, attr, "")
             if isinstance(value, str) and value:
                 candidates.append(Path(value))
@@ -761,6 +761,8 @@ class LocalSyncer:
         for f in files:
             src      = Path(f.get("backup_path", ""))
             rel_path = restore_rel_path(f, self._config.get_enabled_sources())
+            if not src.exists():
+                src = self._offline_fallback_path(src) or src
 
             if use_original_path:
                 original = (f.get("original_path") or "").strip()
@@ -846,6 +848,21 @@ class LocalSyncer:
             "failed":   failed,
             "errors":   errors,
         }
+
+    def _offline_fallback_path(self, backup_path: Path) -> Optional[Path]:
+        """Map an SSD backup path onto the offline drive copy when the SSD is gone."""
+        ssd_value = getattr(self._config, "ssd_path", "")
+        offline_value = getattr(self._config, "offline_path", "")
+        if not isinstance(ssd_value, str) or not ssd_value:
+            return None
+        if not isinstance(offline_value, str) or not offline_value:
+            return None
+        try:
+            rel = backup_path.resolve().relative_to(Path(ssd_value).resolve())
+        except (OSError, ValueError):
+            return None
+        candidate = Path(offline_value) / rel
+        return candidate if candidate.exists() else None
 
     def _restore_chunked_file(
         self,
@@ -1059,6 +1076,7 @@ class LocalSyncer:
         daily_days: int,
         weekly_days: int,
         guard_days: int,
+        all_versions_days: Optional[int] = None,
     ) -> dict:
         now              = datetime.now(timezone.utc)
         guard_cutoff     = now - timedelta(days=guard_days)
@@ -1067,14 +1085,20 @@ class LocalSyncer:
         immutable_cutoff = now - timedelta(
             days=getattr(self._config, "immutable_days", 7)
         )
+        if all_versions_days is None:
+            configured = getattr(self._config, "retention_all_versions_days", 30)
+            all_versions_days = configured if isinstance(configured, int) and not isinstance(configured, bool) else 30
+        all_versions_days = max(1, min(int(all_versions_days), int(daily_days)))
+        all_cutoff = now - timedelta(days=all_versions_days)
         removed           = 0
+        daily_kept        = 0
         weekly_kept       = 0
         immutable_skipped = 0
 
         for source in self._config.get_enabled_sources():
             label     = source.get("label") or source.get("name", "")
             old_files = self._manifest.get_backup_files_for_prune(
-                label, daily_cutoff.isoformat()
+                label, all_cutoff.isoformat()
             )
 
             dated: list[tuple[dict, datetime]] = []
@@ -1087,74 +1111,94 @@ class LocalSyncer:
                     backed_up = backed_up.replace(tzinfo=timezone.utc)
                 dated.append((f, backed_up))
 
-            # The newest run in each ISO week is the weekly snapshot. It stays
-            # until it is older than weekly_days, and everything else goes once
-            # it is older than daily_days.
-            newest_in_week: dict[tuple[int, int], datetime] = {}
-            for _, backed_up in dated:
-                iso = backed_up.isocalendar()
-                week = (iso.year, iso.week)
-                if week not in newest_in_week or backed_up > newest_in_week[week]:
-                    newest_in_week[week] = backed_up
+            # Group versions per source file so each file keeps its own tier copies.
+            # Rows from older tests or legacy callers without original_path share a key.
+            grouped: dict[Optional[str], list[tuple[dict, datetime]]] = {}
+            for item in dated:
+                grouped.setdefault(item[0].get("original_path"), []).append(item)
 
             pruned_dates: set[str] = set()
-            for f, backed_up in dated:
-                bp = Path(f["backup_path"])
-                mirror = f.get("secondary_path")
-                mp = Path(mirror) if mirror else None
-                if not bp.exists() and not (mp and mp.exists()):
-                    continue
-                if backed_up > guard_cutoff:
-                    continue
-                if backed_up > immutable_cutoff:
-                    immutable_skipped += 1
-                    continue
-                iso = backed_up.isocalendar()
-                week = (iso.year, iso.week)
-                if backed_up >= weekly_cutoff and newest_in_week[week] == backed_up:
-                    weekly_kept += 1
-                    continue
-                if bp.exists():
-                    try:
-                        bp.unlink()
-                        removed += 1
-                        # Track the date so we can mark the run as pruned
-                        pruned_dates.add(backed_up.strftime("%Y-%m-%d"))
-                    except OSError as e:
-                        logger.warning(f"Could not prune {bp}: {e}")
+            for group in grouped.values():
+                newest_in_day: dict[object, datetime] = {}
+                newest_in_week: dict[tuple[int, int], datetime] = {}
+                for _, backed_up in group:
+                    if daily_cutoff < backed_up <= all_cutoff:
+                        day = backed_up.date()
+                        if day not in newest_in_day or backed_up > newest_in_day[day]:
+                            newest_in_day[day] = backed_up
+                    if backed_up <= daily_cutoff:
+                        iso = backed_up.isocalendar()
+                        week = (iso.year, iso.week)
+                        if week not in newest_in_week or backed_up > newest_in_week[week]:
+                            newest_in_week[week] = backed_up
 
-                # The mirror copy lives on the second SSD and is pruned on the
-                # same schedule, or that drive grows forever.
-                if mp and mp.exists():
-                    try:
-                        mp.unlink()
-                    except OSError as e:
-                        logger.warning(f"Could not prune mirror {mp}: {e}")
+                for f, backed_up in group:
+                    bp = Path(f["backup_path"])
+                    mirror = f.get("secondary_path")
+                    mp = Path(mirror) if mirror else None
+                    if not bp.exists() and not (mp and mp.exists()):
+                        continue
+                    if backed_up > guard_cutoff:
+                        continue
+                    if backed_up > immutable_cutoff:
+                        immutable_skipped += 1
+                        continue
+                    if backed_up > all_cutoff:
+                        continue
+                    if daily_cutoff < backed_up <= all_cutoff:
+                        if newest_in_day.get(backed_up.date()) == backed_up:
+                            daily_kept += 1
+                            continue
+                    else:
+                        iso = backed_up.isocalendar()
+                        week = (iso.year, iso.week)
+                        if backed_up >= weekly_cutoff and newest_in_week.get(week) == backed_up:
+                            weekly_kept += 1
+                            continue
+                    if bp.exists():
+                        try:
+                            bp.unlink()
+                            removed += 1
+                            # Track the date so we can mark the run as pruned
+                            pruned_dates.add(backed_up.strftime("%Y-%m-%d"))
+                        except OSError as e:
+                            logger.warning(f"Could not prune {bp}: {e}")
 
-                if f.get("storage_format") == "chunked":
-                    bp_gone = not bp.exists()
-                    mp_gone = not (mp and mp.exists())
-                    if bp_gone and mp_gone:
-                        self._manifest.remove_file_chunks_by_backup_path(
-                            f["backup_path"]
-                        )
+                    # The mirror copy lives on the second SSD and is pruned on the
+                    # same schedule, or that drive grows forever.
+                    if mp and mp.exists():
+                        try:
+                            mp.unlink()
+                        except OSError as e:
+                            logger.warning(f"Could not prune mirror {mp}: {e}")
 
-            # Mark runs pruned only when files were actually deleted
-            for date_str in pruned_dates:
-                next_day = (
-                    datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=1)
-                ).strftime("%Y-%m-%d")
-                self._manifest.mark_run_pruned(date_str, next_day)
+                    if f.get("storage_format") == "chunked":
+                        bp_gone = not bp.exists()
+                        mp_gone = not (mp and mp.exists())
+                        if bp_gone and mp_gone:
+                            self._manifest.remove_file_chunks_by_backup_path(
+                                f["backup_path"]
+                            )
+
+                # Mark runs pruned only when files were actually deleted
+                for date_str in pruned_dates:
+                    next_day = (
+                        datetime.strptime(date_str, "%Y-%m-%d") + timedelta(days=1)
+                    ).strftime("%Y-%m-%d")
+                    self._manifest.mark_run_pruned(date_str, next_day)
+                pruned_dates.clear()
 
         removed_chunks = self._collect_garbage_chunks()
         logger.info(
             f"Prune complete — {removed} files removed, "
+            f"{daily_kept} daily versions kept, "
             f"{weekly_kept} weekly snapshots kept, "
             f"{immutable_skipped} immutable skipped, "
             f"{removed_chunks} dedup chunks removed"
         )
         return {
             "removed":           removed,
+            "daily_kept":        daily_kept,
             "weekly_kept":       weekly_kept,
             "immutable_skipped": immutable_skipped,
         }

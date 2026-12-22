@@ -5,7 +5,9 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
-use crate::protocol::{constant_time_eq, normalise_volume, valid_id, valid_volume, Request, Response};
+use crate::protocol::{
+    constant_time_eq, normalise_volume, valid_id, valid_volume, Request, Response,
+};
 use crate::state::{load_state, pipe_name, read_token, save_state};
 use crate::vss;
 
@@ -48,7 +50,7 @@ fn create_pipe_server(name: &str) -> std::io::Result<NamedPipeServer> {
     use std::mem::size_of;
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-    use windows_sys::Win32::Security::{SECURITY_ATTRIBUTES, PSECURITY_DESCRIPTOR};
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 
     let sddl: Vec<u16> = "D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGW;;;AU)\0"
         .encode_utf16()
@@ -85,7 +87,9 @@ fn create_pipe_server(name: &str) -> std::io::Result<NamedPipeServer> {
 
 #[cfg(not(windows))]
 fn create_pipe_server(_name: &str) -> std::io::Result<NamedPipeServer> {
-    Err(std::io::Error::other("Named pipes are only available on Windows"))
+    Err(std::io::Error::other(
+        "Named pipes are only available on Windows",
+    ))
 }
 
 async fn handle_connection(mut pipe: NamedPipeServer) -> std::io::Result<()> {
@@ -100,20 +104,22 @@ async fn handle_connection(mut pipe: NamedPipeServer) -> std::io::Result<()> {
             Ok(Err(e)) => return Err(e),
         };
         buffer.extend_from_slice(&chunk[..n]);
-        if buffer.contains(&b'\n') {
-            break;
-        }
         if buffer.len() > MAX_REQUEST_BYTES {
             let response = Response::error("Request is too large");
             write_response(&mut pipe, &response).await;
             return Ok(());
+        }
+        if buffer.contains(&b'\n') {
+            break;
         }
     }
 
     let line = String::from_utf8_lossy(&buffer);
     let line = line.lines().next().unwrap_or("").trim();
     let response = match serde_json::from_str::<Request>(line) {
-        Ok(request) => handle_request(request),
+        Ok(request) => tokio::task::spawn_blocking(move || handle_request(request))
+            .await
+            .unwrap_or_else(|_| Response::error("VSS service request failed")),
         Err(_) => Response::error("Invalid request"),
     };
     write_response(&mut pipe, &response).await;
@@ -121,9 +127,8 @@ async fn handle_connection(mut pipe: NamedPipeServer) -> std::io::Result<()> {
 }
 
 async fn write_response(pipe: &mut NamedPipeServer, response: &Response) {
-    let mut text = serde_json::to_string(response).unwrap_or_else(|_| {
-        r#"{"ok":false,"error":"Could not encode response"}"#.to_string()
-    });
+    let mut text = serde_json::to_string(response)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Could not encode response"}"#.to_string());
     text.push('\n');
     let _ = tokio::time::timeout(Duration::from_secs(10), pipe.write_all(text.as_bytes())).await;
     let _ = tokio::time::timeout(Duration::from_secs(10), pipe.flush()).await;

@@ -833,3 +833,132 @@ def test_health_report_returns_html(client):
     assert "GhostBackup" in r.text
     assert "Run #7" in r.text
     assert "12 OK" in r.text
+
+
+# ── /versions ──────────────────────────────────────────────────────────────────
+
+class TestVersions:
+    def test_versions_lists_files_with_filters(self, client):
+        import api as api_module
+        api_module._manifest.get_versioned_files.return_value = [
+            {"file_id": 2, "name": "invoice.xlsx", "version_count": 3},
+        ]
+        r = client.get("/versions", params={
+            "search": "invoice", "library": "Clients", "limit": 25, "offset": 5,
+        })
+        assert r.status_code == 200
+        assert r.json()[0]["version_count"] == 3
+        api_module._manifest.get_versioned_files.assert_called_once_with(
+            search="invoice", library="Clients", limit=25, offset=5,
+        )
+
+    def test_versions_history_returns_versions(self, client):
+        import api as api_module
+        api_module._manifest.get_file_versions.return_value = [
+            {"file_id": 3, "run_id": 2, "size": 20},
+        ]
+        r = client.get("/versions/history", params={
+            "source_label": "Clients", "original_path": "/data/Clients/invoice.xlsx",
+        })
+        assert r.status_code == 200
+        assert r.json()[0]["run_id"] == 2
+        api_module._manifest.get_file_versions.assert_called_once_with(
+            "Clients", "/data/Clients/invoice.xlsx",
+        )
+
+    def test_versions_history_requires_parameters(self, client):
+        r = client.get("/versions/history")
+        assert r.status_code == 422
+
+
+# ── Console agent endpoints ───────────────────────────────────────────────────
+
+class TestConsoleEndpoints:
+    def _set_console_cfg(self, client, **overrides):
+        import api as api_module
+        cfg = api_module._config
+        defaults = {
+            "console_enabled": False,
+            "console_url": "",
+            "console_agent_name": "",
+            "console_allow_http": False,
+            "console_interval_seconds": 60,
+            "console_agent_token": "",
+        }
+        defaults.update(overrides)
+        for key, value in defaults.items():
+            setattr(cfg, key, value)
+        return cfg
+
+    def test_status_defaults(self, client):
+        self._set_console_cfg(client)
+        r = client.get("/console/status")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["enabled"] is False and data["connected"] is False
+        assert data["interval_seconds"] == 60
+
+    def test_update_console_settings(self, client):
+        cfg = self._set_console_cfg(client)
+        r = client.patch("/settings/console", json={
+            "console_url": "https://console.example.com/",
+            "console_agent_name": " Front Desk ",
+            "console_enabled": True,
+            "console_interval_seconds": 120,
+        })
+        assert r.status_code == 200
+        cfg.update.assert_called_once()
+        assert r.json()["message"].startswith("Console settings")
+        cfg.update.side_effect = ValueError("console_url must start with https:// or http://")
+        bad = client.patch("/settings/console", json={"console_url": "ftp://x"})
+        assert bad.status_code == 400
+        cfg.update.side_effect = None
+
+    def test_enroll_success_and_failure(self, client):
+        self._set_console_cfg(client)
+        with (
+            patch("api.console_agent.enroll_agent", return_value={"agent_id": 2, "name": "PC1"}) as enroll,
+            patch("api.console_agent.send_heartbeat", side_effect=RuntimeError("offline")),
+        ):
+            r = client.post("/console/enroll", json={
+                "url": "https://console.example.com/",
+                "agent_name": "PC1",
+                "code": "ABCD-EFGH-IJKL",
+                "allow_http": False,
+            })
+            assert r.status_code == 200
+            assert r.json()["agent"]["agent_id"] == 2
+            enroll.assert_called_once()
+        with (
+            patch("api.console_agent.enroll_agent", side_effect=api_console_error("Invalid code")),
+        ):
+            bad = client.post("/console/enroll", json={
+                "url": "https://console.example.com", "agent_name": "PC1", "code": "BAD",
+            })
+            assert bad.status_code == 400
+            assert "Invalid code" in bad.json()["detail"]
+
+    def test_sync_success_missing_config_and_failure(self, client):
+        self._set_console_cfg(client)
+        missing = client.post("/console/sync")
+        assert missing.status_code == 400
+        self._set_console_cfg(client, console_url="https://console.example.com", console_enabled=True)
+        not_enrolled = client.post("/console/sync")
+        assert not_enrolled.status_code == 400
+        self._set_console_cfg(
+            client, console_url="https://console.example.com", console_enabled=True,
+            console_agent_token="gba_token",
+        )
+        with patch("api.console_agent.send_heartbeat", return_value={"ok": True, "agent_id": 1}):
+            ok = client.post("/console/sync")
+            assert ok.status_code == 200
+            assert ok.json()["result"]["ok"] is True
+        with patch("api.console_agent.send_heartbeat", side_effect=api_console_error("offline")):
+            failed = client.post("/console/sync")
+            assert failed.status_code == 502
+            assert "offline" in failed.json()["detail"]
+
+
+def api_console_error(message):
+    import api as api_module
+    return api_module.console_agent.ConsoleAgentError(message)

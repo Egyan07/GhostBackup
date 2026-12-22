@@ -8,13 +8,19 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use object_store::aws::AmazonS3Builder;
+use object_store::buffered::BufWriter;
 use object_store::client::ClientOptions;
 use object_store::path::Path as StorePath;
 use object_store::{ObjectStore, ObjectStoreExt};
 use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use tokio::io::AsyncWriteExt;
 use tokio::runtime::Runtime;
+
+/// Files up to this size use a single PUT. Larger files switch to multipart
+/// through `BufWriter`, so uploads never hold a whole file in memory.
+const STREAM_UPLOAD_CAPACITY: usize = 8 * 1024 * 1024;
 
 fn validate_key(key: &str) -> Result<StorePath, String> {
     if key.is_empty() {
@@ -151,13 +157,24 @@ impl S3Client {
 
     fn put_file(&self, py: Python<'_>, key: String, path: String) -> PyResult<()> {
         let object_path = validate_key(&key).map_err(PyValueError::new_err)?;
-        let data = std::fs::read(&path)
-            .map_err(|e| PyOSError::new_err(format!("Could not read {path}: {e}")))?;
-        let payload = object_store::PutPayload::from(data);
         py.allow_threads(|| {
-            self.runtime
-                .block_on(async { self.store.put(&object_path, payload).await })
-                .map_err(map_store_error)
+            self.runtime.block_on(async {
+                let mut reader = tokio::fs::File::open(&path).await.map_err(|e| {
+                    PyOSError::new_err(format!("Could not read {path}: {e}"))
+                })?;
+                let mut writer = BufWriter::with_capacity(
+                    self.store.clone(),
+                    object_path,
+                    STREAM_UPLOAD_CAPACITY,
+                );
+                tokio::io::copy(&mut reader, &mut writer).await.map_err(|e| {
+                    PyOSError::new_err(format!("Cloud upload failed for {path}: {e}"))
+                })?;
+                writer.shutdown().await.map_err(|e| {
+                    PyOSError::new_err(format!("Cloud upload failed for {path}: {e}"))
+                })?;
+                Ok::<(), PyErr>(())
+            })
         })?;
         Ok(())
     }
@@ -175,22 +192,38 @@ impl S3Client {
 
     fn get_to_file(&self, py: Python<'_>, key: String, file_path: String) -> PyResult<()> {
         let path = validate_key(&key).map_err(PyValueError::new_err)?;
-        let bytes = py.allow_threads(|| {
+        py.allow_threads(|| {
             self.runtime.block_on(async {
                 let result = self.store.get(&path).await.map_err(map_store_error)?;
-                result.bytes().await.map_err(map_store_error)
+                if let Some(parent) = std::path::Path::new(&file_path).parent() {
+                    tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                        PyOSError::new_err(format!("Could not create folder for {file_path}: {e}"))
+                    })?;
+                }
+                let tmp_path = format!("{file_path}.part");
+                let mut file = tokio::fs::File::create(&tmp_path).await.map_err(|e| {
+                    PyOSError::new_err(format!("Could not write {tmp_path}: {e}"))
+                })?;
+                let mut stream = result.into_stream();
+                while let Some(chunk) = stream.next().await {
+                    let chunk = chunk.map_err(map_store_error)?;
+                    file.write_all(&chunk).await.map_err(|e| {
+                        PyOSError::new_err(format!("Could not write {tmp_path}: {e}"))
+                    })?;
+                }
+                file.flush().await.map_err(|e| {
+                    PyOSError::new_err(format!("Could not flush {tmp_path}: {e}"))
+                })?;
+                file.sync_all().await.map_err(|e| {
+                    PyOSError::new_err(format!("Could not sync {tmp_path}: {e}"))
+                })?;
+                drop(file);
+                tokio::fs::rename(&tmp_path, &file_path).await.map_err(|e| {
+                    PyOSError::new_err(format!("Could not move {tmp_path}: {e}"))
+                })?;
+                Ok::<(), PyErr>(())
             })
         })?;
-        if let Some(parent) = std::path::Path::new(&file_path).parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                PyOSError::new_err(format!("Could not create folder for {file_path}: {e}"))
-            })?;
-        }
-        let tmp_path = format!("{file_path}.part");
-        std::fs::write(&tmp_path, &bytes)
-            .map_err(|e| PyOSError::new_err(format!("Could not write {tmp_path}: {e}")))?;
-        std::fs::rename(&tmp_path, &file_path)
-            .map_err(|e| PyOSError::new_err(format!("Could not move {tmp_path}: {e}")))?;
         Ok(())
     }
 
@@ -223,6 +256,22 @@ impl S3Client {
             })
         })?;
         Ok(keys)
+    }
+
+    fn list_details(&self, py: Python<'_>, prefix: String) -> PyResult<Vec<(String, i64)>> {
+        let prefix = validate_prefix(&prefix).map_err(PyValueError::new_err)?;
+        let items = py.allow_threads(|| {
+            self.runtime.block_on(async {
+                let mut stream = self.store.list(prefix.as_ref());
+                let mut out = Vec::new();
+                while let Some(item) = stream.next().await {
+                    let meta = item.map_err(map_store_error)?;
+                    out.push((meta.location.to_string(), meta.last_modified.timestamp()));
+                }
+                Ok::<Vec<(String, i64)>, PyErr>(out)
+            })
+        })?;
+        Ok(items)
     }
 }
 

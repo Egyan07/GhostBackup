@@ -224,6 +224,21 @@ describe("BackupConfig — cloud settings", () => {
     expect(screen.getByText(/2 files, 4 chunks uploaded, 1 removed/)).toBeTruthy();
   });
 
+  it("saves the cloud deletion lock window", async () => {
+    render(<BackupConfig />);
+    const lockDays = await screen.findByLabelText("Keep deleted cloud copies (days)");
+    fireEvent.change(lockDays, { target: { value: "45" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save cloud" }));
+
+    await waitFor(() =>
+      expect(apiMocks.updateCloud).toHaveBeenCalledWith(
+        expect.objectContaining({
+          lock_days: 45,
+        })
+      )
+    );
+  });
+
   it("shows the cloud reason when encryption is missing", async () => {
     apiMocks.cloudStatus.mockResolvedValue({
       ...CLOUD_READY,

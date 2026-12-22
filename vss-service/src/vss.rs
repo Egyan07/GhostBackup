@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::protocol::{valid_id, valid_volume, Snapshot};
 use crate::state::snapshots_dir;
@@ -70,7 +71,11 @@ fn mount_path(volume: &str, id: &str) -> PathBuf {
         .next()
         .map(|c| c.to_ascii_uppercase())
         .unwrap_or('X');
-    let short: String = id.chars().filter(|c| c.is_ascii_hexdigit()).take(8).collect();
+    let short: String = id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .collect();
     snapshots_dir().join(format!("{letter}_{short}"))
 }
 
@@ -111,6 +116,78 @@ fn parse_snapshot(output: &str, volume: &str) -> Result<Snapshot, String> {
     ))
 }
 
+const VSS_COMMAND_TIMEOUT_SECS: u64 = 120;
+
+/// Run one child process with a hard deadline. On timeout the child is killed
+/// so a stuck WMI or VSS call cannot hold the service lock forever.
+fn run_command_with_timeout(
+    mut command: std::process::Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::Instant;
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start command: {e}"))?;
+    let mut child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Could not read command output".to_string())?;
+    let mut child_stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Could not read command errors".to_string())?;
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stdout.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = child_stderr.read_to_end(&mut buf);
+        buf
+    });
+
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(format!(
+                        "Command timed out after {} seconds",
+                        timeout.as_secs()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not wait for command: {e}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 #[cfg(windows)]
 fn run_powershell(script: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
@@ -118,7 +195,8 @@ fn run_powershell(script: &str) -> Result<String, String> {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let output = Command::new("powershell.exe")
+    let mut command = Command::new("powershell.exe");
+    command
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -127,15 +205,18 @@ fn run_powershell(script: &str) -> Result<String, String> {
             "-Command",
             script,
         ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Could not start PowerShell for VSS: {e}"))?;
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = run_command_with_timeout(command, Duration::from_secs(VSS_COMMAND_TIMEOUT_SECS))
+        .map_err(|e| format!("PowerShell for VSS failed: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = stderr.trim();
         return Err(if message.is_empty() {
-            format!("VSS command failed with exit code {:?}", output.status.code())
+            format!(
+                "VSS command failed with exit code {:?}",
+                output.status.code()
+            )
         } else {
             format!("VSS command failed: {message}")
         });
@@ -166,13 +247,11 @@ mod tests {
     fn rejects_bad_snapshot_data() {
         assert!(parse_snapshot("not json", r"C:\").is_err());
         assert!(parse_snapshot(r#"{"id":"short","device":"x"}"#, r"C:\").is_err());
-        assert!(
-            parse_snapshot(
-                r#"{"id":"01234567-89ab-cdef-0123-456789abcdef","device":""}"#,
-                r"C:\"
-            )
-            .is_err()
-        );
+        assert!(parse_snapshot(
+            r#"{"id":"01234567-89ab-cdef-0123-456789abcdef","device":""}"#,
+            r"C:\"
+        )
+        .is_err());
     }
 
     #[test]
@@ -193,5 +272,41 @@ mod tests {
         // Must not throw or delete anything for an unexpected path.
         remove_mount(r"C:\Windows\System32");
         remove_mount("");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_timeout_kills_stuck_process() {
+        use std::process::Command;
+
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 10",
+        ]);
+        let started = std::time::Instant::now();
+        let result = run_command_with_timeout(command, Duration::from_millis(150));
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn command_captures_output() {
+        use std::process::Command;
+
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Write-Output ok",
+        ]);
+        let output = run_command_with_timeout(command, Duration::from_secs(20)).unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ok"));
     }
 }

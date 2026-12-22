@@ -127,12 +127,40 @@ def _read_token() -> str:
         return ""
 
 
+def _token_access_issue() -> str:
+    """Return empty when the token is readable, else missing/denied/empty."""
+    path = token_path()
+    if not path.is_file():
+        return "missing"
+    try:
+        content = path.read_text(encoding="utf-8").strip()
+    except PermissionError:
+        return "denied"
+    except OSError:
+        return "unreadable"
+    return "empty" if not content else ""
+
+
+def _token_access_message(issue: str) -> str:
+    if issue in ("denied", "unreadable"):
+        return (
+            "VSS token is not readable. Add this Windows user to the "
+            "'GhostBackup Users' group, then sign in again."
+        )
+    if issue == "empty":
+        return "VSS token is empty. Run the VSS installer again."
+    return "VSS snapshot service is not installed"
+
+
 def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
     """Send one JSON line to the service and return the parsed response."""
     if not is_windows():
         raise VssUnavailable("VSS is only available on Windows")
     token = _read_token()
     if not token:
+        issue = _token_access_issue()
+        if issue in ("denied", "unreadable", "empty"):
+            raise VssUnavailable(_token_access_message(issue))
         raise VssUnavailable("VSS snapshot service is not installed")
 
     name = pipe_name()
@@ -212,12 +240,17 @@ def _pipe_request(payload: dict, timeout: float = 120.0) -> dict:
 def vss_status(enabled: bool = True, check_service: bool = False) -> dict:
     """Report whether snapshot support can be used, without creating anything."""
     supported = is_windows()
-    installed = supported and token_path().is_file()
+    issue = _token_access_issue() if supported else "missing"
+    installed = supported and issue == ""
     reason = ""
     if not supported:
         reason = "VSS is only available on Windows."
     elif not enabled:
         reason = "VSS snapshot is turned off in Backup Config."
+    elif issue in ("denied", "unreadable"):
+        reason = _token_access_message(issue) + "."
+    elif issue == "empty":
+        reason = _token_access_message(issue)
     elif not installed:
         reason = "VSS snapshot service is not installed."
 
@@ -295,8 +328,11 @@ class ShadowSession:
         if not is_windows():
             self.reason = "VSS is only available on Windows."
             return {}
-        if not token_path().is_file():
-            self.reason = "VSS snapshot service is not installed."
+        issue = _token_access_issue()
+        if issue:
+            self.reason = _token_access_message(issue)
+            if not self.reason.endswith("."):
+                self.reason += "."
             return {}
 
         volumes = sorted({

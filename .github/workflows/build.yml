@@ -33,6 +33,12 @@ jobs:
       - name: Build VSS snapshot service
         run: cargo build --release --manifest-path vss-service/Cargo.toml
 
+      - name: Build imaging helper
+        run: cargo build --release --manifest-path imaging-helper/Cargo.toml
+
+      - name: Build recovery tool
+        run: cargo build --release --manifest-path recovery-tool/Cargo.toml
+
       - name: Build storage engine
         run: python scripts/build_storage.py
 
@@ -44,6 +50,9 @@ jobs:
 
       - name: Build React frontend
         run: npm run build
+
+      - name: Build central console UI
+        run: npm run build:console
 
       - name: Build Windows installer
         run: npx electron-builder --win --publish never

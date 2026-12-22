@@ -50,6 +50,7 @@ backup:
 # UK Companies Act 2006 requires 7-year retention for accounting records
 retention:
   daily_days: 365            # 1 year of daily backups
+  all_versions_days: 30      # keep every file version for this many days
   weekly_days: 2555          # 7 years of weekly backups (Companies Act minimum)
   compliance_years: 7        # Hard floor — retention cannot be set below this
   guard_days: 7              # Safety window: never prune backups newer than 7 days
@@ -60,8 +61,9 @@ retention:
 circuit_breaker_threshold: 0.05
 
 watcher:
-  debounce_seconds: 15   # Wait this long after last file change before triggering backup
-  cooldown_seconds: 120  # Minimum gap between watcher-triggered backups
+  enabled: true          # Set false to keep the real-time watcher off after restart
+  debounce_seconds: 5    # Wait this long after last file change before triggering backup
+  cooldown_seconds: 30   # Minimum gap between watcher-triggered backups
 
 smtp:
   host: smtp.office365.com
@@ -78,6 +80,16 @@ logging:
 
 sources: []                  # Add backup sources via the Settings panel in the UI
 
+# Optional central console reporting. Enroll through POST /console/enroll with
+# an enrollment code from the console. The agent token is stored in Windows
+# Credential Manager. Use https:// in production.
+console:
+  enabled: false
+  url: ""
+  agent_name: ""
+  allow_http: false           # Only for local tests
+  interval_seconds: 60
+
 # Optional offsite copy on S3-compatible object storage (Backblaze B2, Cloudflare R2,
 # Wasabi, AWS S3, MinIO). Cloud sync requires backup encryption to be turned on.
 # Never put secret keys here. Set GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY or use the
@@ -92,3 +104,21 @@ cloud:
   path_style: true           # true works with most S3-compatible providers
   allow_http: false          # true only for local MinIO tests
   sync_after_backup: true
+  lock_days: 30              # Cloud sync will not delete objects younger than this (0 = off)
+
+# Ransomware guard. When a check hits, the current backup stops and all backup
+# runs and cloud sync stay paused until you resume in Settings.
+security:
+  ransomware_guard: true
+  mass_change_guard: true    # Alert when many files change or vanish in one run
+  mass_change_percent: 30    # Percent of previous files changed or gone
+  mass_change_min_files: 25  # Smallest number of changed or missing files to flag
+  ransom_extensions: true    # Flag files ending in known ransom extensions
+  canary_files: true         # Keep a canary file in each source folder
+
+# Optional copy of the encrypted backup store to a removable drive. The drive is
+# ejected after the copy when auto_eject is true.
+offline:
+  enabled: false
+  path: ""                   # e.g. E:\\GhostBackupOffline
+  auto_eject: true
