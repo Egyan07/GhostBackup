@@ -7,7 +7,6 @@ on:
     branches: ["main"]
 
 jobs:
-
   # ── Python backend ──────────────────────────────────────────────────────────
   backend:
     name: Backend Tests (Python ${{ matrix.python-version }})
@@ -155,6 +154,63 @@ jobs:
           pytest backend/tests/test_e2e_pipeline.py backend/tests/test_e2e_ci.py -v --tb=short
         env:
           GHOSTBACKUP_CONFIG: backend/config/config.yaml.example
+
+  # ── Packaged Windows app smoke test ───────────────────────────────────────
+  packaged-smoke:
+    name: Packaged App Smoke (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build VSS snapshot service
+        run: cargo build --release --manifest-path vss-service/Cargo.toml
+
+      - name: Build imaging helper
+        run: cargo build --release --manifest-path imaging-helper/Cargo.toml
+
+      - name: Build recovery tool
+        run: cargo build --release --manifest-path recovery-tool/Cargo.toml
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
+
+      - name: Install Node dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Install Python dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Bundle Python runtime
+        run: python scripts/bundle_python.py
+
+      - name: Build React frontend
+        run: npm run build
+
+      - name: Build central console UI
+        run: npm run build:console
+
+      - name: Build unpacked Windows app
+        run: npx electron-builder --win --dir --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Smoke test packaged app
+        run: python scripts/smoke_packaged.py
 
   # ── Lint ────────────────────────────────────────────────────────────────────
   lint:

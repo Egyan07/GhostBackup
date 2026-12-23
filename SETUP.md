@@ -2,6 +2,21 @@
 
 Complete setup from scratch on the dedicated backup laptop.
 
+## Installed Windows app
+
+The Windows installer includes Python and all backend packages. You do not need to install Python, Node.js or Rust.
+
+After install, GhostBackup stores its data in `%APPDATA%\ghostbackup`:
+
+- `config\config.yaml` holds the settings.
+- `ghostbackup.db` holds the database and run history.
+- `reports\` holds PDF reports.
+- `.env.local` holds the encryption key and secrets.
+
+On first launch, GhostBackup creates the encryption key and shows a dialog. Copy the key to a separate device and click **I have saved the key**. You can copy it again in **Settings → Encryption → Copy Key**. The key is also saved at `%APPDATA%\ghostbackup\.env.local`. If you lose the key, your backups cannot be opened.
+
+The setup steps below are for a source install. The optional features, maintenance, tests and key rotation sections apply to both.
+
 ## Prerequisites
 
 - Windows 10 or 11
@@ -56,7 +71,7 @@ After setup completes, the installer prints your encryption key on screen. **Cop
 
 > If this key is lost, your backups cannot be decrypted. There is no recovery option.
 
-> **Important:** GhostBackup will **refuse to start** if encryption is enabled (the default) but the key is missing or invalid. This is intentional — it prevents accidental unencrypted backups of sensitive data. If you see a startup error about encryption, verify that `GHOSTBACKUP_ENCRYPTION_KEY` is set correctly in `.env.local`.
+> **Important:** GhostBackup will **refuse to start** if encryption is enabled (the default) but the key is missing or invalid. This is intentional — it prevents accidental unencrypted backups of sensitive data. If you see a startup error about encryption, verify that `GHOSTBACKUP_ENCRYPTION_KEY` is set correctly in `.env.local`. For the installed app, this file is `%APPDATA%\ghostbackup\.env.local`.
 
 ### Step 4 — Configure email alerts (optional)
 
@@ -71,7 +86,7 @@ smtp:
     - it@example.com
 ```
 
-Then add your Office 365 app password to `.env.local`:
+Then add your Office 365 app password to `.env.local` (for the installed app, `%APPDATA%\ghostbackup\.env.local`):
 
 ```
 GHOSTBACKUP_SMTP_PASSWORD=your-app-password-here
@@ -120,7 +135,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ### Step 4 — Create `.env.local`
 
-Create a file named `.env.local` in the project root:
+Create a file named `.env.local` in the project root. For the installed app, edit `%APPDATA%\ghostbackup\.env.local` instead:
 
 ```
 GHOSTBACKUP_ENCRYPTION_KEY=<paste your key here>
@@ -165,7 +180,7 @@ npm run dev
 
 ## Step 8 — Verify the setup
 
-Applies to both Option A and B:
+Applies to Option A, Option B and the installed app:
 
 1. Open the app — **Settings → Encryption** should show **● Encryption Active**
 2. Go to **Settings → SMTP → Send Test Email** and confirm receipt
@@ -263,7 +278,7 @@ When the API returns an error, the response body contains a structured object wi
 
 | Code | Meaning | Fix |
 |---------|-------------------------------------------|--------------------------------------------------------------------|
-| GB-E001 | Encryption key not set | Set GHOSTBACKUP_ENCRYPTION_KEY via Settings or .env.local |
+| GB-E001 | Encryption key not set | Set GHOSTBACKUP_ENCRYPTION_KEY in the key file (`%APPDATA%\ghostbackup\.env.local` for the installed app, `.env.local` for a source install) |
 | GB-E002 | Encryption initialization failed | Verify the key is a valid Fernet key (base64-encoded, 44 chars) |
 | GB-E003 | Key fingerprint mismatch on restore | The file was encrypted with a different key. Provide the original key. |
 | GB-E010 | Primary SSD not connected | Connect the backup drive and verify the path in Settings |
@@ -292,7 +307,7 @@ When the API returns an error, the response body contains a structured object wi
 2. Go to **Settings → Encryption → Generate New Key**
 3. A confirmation modal appears showing the new key — click **Copy Key** and save it to a separate device before continuing
 4. Click **I have saved the key — Activate** to confirm
-5. Open `.env.local` in the project root and replace the value of `GHOSTBACKUP_ENCRYPTION_KEY` with the new key
+5. Open the key file (`%APPDATA%\ghostbackup\.env.local` for the installed app, `.env.local` in the project root for a source install) and replace the value of `GHOSTBACKUP_ENCRYPTION_KEY` with the new key
 6. Restart the app — all future backups will use the new key
 
 ### Option B — Manual (CLI)
@@ -303,7 +318,7 @@ When the API returns an error, the response body contains a structured object wi
    python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
    > **Note:** This generates a key in the Fernet-compatible format (URL-safe base64) used by GhostBackup's encryption system. The actual backup encryption uses AES-256-GCM, but the key format remains Fernet-compatible for consistency.
-3. Update `GHOSTBACKUP_ENCRYPTION_KEY` in `.env.local`
+3. Update `GHOSTBACKUP_ENCRYPTION_KEY` in the key file (`%APPDATA%\ghostbackup\.env.local` for the installed app, `.env.local` in the project root for a source install)
 4. Restart the app and run another full backup
 5. Update your stored copy in the password manager
 

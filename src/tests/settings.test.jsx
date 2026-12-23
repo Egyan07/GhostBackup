@@ -100,6 +100,33 @@ describe("Settings — SMTP panel", () => {
   });
 });
 
+describe("Settings — current encryption key", () => {
+  it("shows the key file path and copies the key", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    window.ghostbackup = {
+      getEncryptionKey: vi.fn().mockResolvedValue({
+        key: "current-key-xyz",
+        envFile: "C:\\Users\\test\\AppData\\Roaming\\ghostbackup\\.env.local",
+        packaged: true,
+      }),
+    };
+    try {
+      render(<Settings />);
+      expect(await screen.findByText(/Key file:/)).toBeTruthy();
+      expect(
+        screen.getByText("C:\\Users\\test\\AppData\\Roaming\\ghostbackup\\.env.local")
+      ).toBeTruthy();
+      fireEvent.click(screen.getByText("Copy Key"));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith("current-key-xyz"));
+      fireEvent.click(screen.getByText("Show Key"));
+      expect(await screen.findByText("current-key-xyz")).toBeTruthy();
+    } finally {
+      delete window.ghostbackup;
+    }
+  });
+});
+
 describe("Settings — Generate New Key", () => {
   it("renders Generate New Key button", async () => {
     render(<Settings />);

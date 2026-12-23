@@ -11,6 +11,7 @@ import RecoveryMedia from "./pages/RecoveryMedia";
 import Settings from "./pages/Settings";
 import api from "./api-client";
 import Icon, { LogoMark, type IconName } from "./components/Icon";
+import KeyBackupModal, { type EncryptionKeyInfo } from "./components/KeyBackupModal";
 import { PageErrorBoundary } from "./components/ErrorBoundary";
 import type { HealthData } from "./types";
 
@@ -82,6 +83,7 @@ export default function App() {
   const [appVersion, setAppVersion] = useState("v3.0.0");
   const [appAuthor, setAppAuthor] = useState("");
   const [theme, setTheme] = useState(() => localStorage.getItem("gb-theme") || "light");
+  const [keyBackup, setKeyBackup] = useState<EncryptionKeyInfo | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -101,6 +103,25 @@ export default function App() {
       if (a) setAppAuthor(a);
     });
   }, []);
+
+  useEffect(() => {
+    if (localStorage.getItem("gb-key-backup-ack") === "1") return;
+    let cancelled = false;
+    window.ghostbackup
+      ?.getEncryptionKey?.()
+      .then((info) => {
+        if (!cancelled && info?.packaged && info.key) setKeyBackup(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const acknowledgeKeyBackup = () => {
+    localStorage.setItem("gb-key-backup-ack", "1");
+    setKeyBackup(null);
+  };
 
   useEffect(() => {
     const tick = () => {
@@ -227,6 +248,7 @@ export default function App() {
           <PageView screen={screen} />
         </div>
       </div>
+      {keyBackup && <KeyBackupModal info={keyBackup} onConfirm={acknowledgeKeyBackup} />}
     </div>
   );
 }

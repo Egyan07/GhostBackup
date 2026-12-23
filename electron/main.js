@@ -33,6 +33,12 @@ const IS_DEV = process.argv.includes("--dev") || process.env.NODE_ENV === "devel
 const IS_WIN = process.platform === "win32";
 const IS_PACKAGED = app.isPackaged === true;
 
+if (process.env.GHOSTBACKUP_USER_DATA_DIR) {
+  const userDataDir = path.resolve(process.env.GHOSTBACKUP_USER_DATA_DIR);
+  fs.mkdirSync(userDataDir, { recursive: true });
+  app.setPath("userData", userDataDir);
+}
+
 const ROOT_DIR = path.join(__dirname, "..");
 const PATHS = resolvePaths({
   isPackaged: IS_PACKAGED,
@@ -637,6 +643,21 @@ function registerIpcHandlers() {
     encryption_key: !!process.env.GHOSTBACKUP_ENCRYPTION_KEY,
     hkdf_salt: !!process.env.GHOSTBACKUP_HKDF_SALT,
   }));
+
+  ipcMain.handle("credentials:encryption-key", async () => {
+    let key = "";
+    try {
+      if (fs.existsSync(ENV_FILE)) {
+        const content = fs.readFileSync(ENV_FILE, "utf8");
+        const match = content.match(/^\s*GHOSTBACKUP_ENCRYPTION_KEY\s*=\s*"?([^"\r\n]+)"?\s*$/m);
+        key = match ? match[1].trim() : "";
+      }
+    } catch {
+      key = "";
+    }
+    if (!key) key = process.env.GHOSTBACKUP_ENCRYPTION_KEY || "";
+    return { key: key || null, envFile: ENV_FILE, packaged: IS_PACKAGED };
+  });
 
   ipcMain.handle("shell:open-path", async (_, filePath) => {
     if (!filePath) return;

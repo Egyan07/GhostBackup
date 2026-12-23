@@ -1,6 +1,7 @@
 interface GhostBackupBridge {
   apiUrl(): Promise<string>;
   getApiToken(): Promise<string>;
+  getEncryptionKey(): Promise<{ key: string | null; envFile: string; packaged: boolean }>;
   version(): Promise<string>;
   author(): Promise<string>;
   openDirectory(): Promise<string | null>;

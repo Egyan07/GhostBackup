@@ -16,9 +16,10 @@ contextBridge.exposeInMainWorld("ghostbackup", {
   saveReportPdf: (html, defaultName) =>
     ipcRenderer.invoke("report:save-pdf", { html, defaultName }),
 
-  // ── Credentials (values never cross the bridge) ───────────────────────────
+  // ── Credentials (IPC helpers only) ────────────────────────────────────────
   saveCredential: (key, value) => ipcRenderer.invoke("credentials:save", { key, value }),
   credentialStatus: () => ipcRenderer.invoke("credentials:status"),
+  getEncryptionKey: () => ipcRenderer.invoke("credentials:encryption-key"),
 
   // ── App info ──────────────────────────────────────────────────────────────
   apiUrl: () => ipcRenderer.invoke("app:api-url"),

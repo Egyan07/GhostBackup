@@ -408,6 +408,7 @@ describe("preload bridge API surface", () => {
     "saveReportPdf",
     "saveCredential",
     "credentialStatus",
+    "getEncryptionKey",
     "apiUrl",
     "version",
     "author",
@@ -453,6 +454,12 @@ describe("preload bridge API surface", () => {
       expectedArgs: [{ key: "MY_KEY", value: "MY_VAL" }],
     },
     { method: "credentialStatus", channel: "credentials:status", args: [], expectedArgs: [] },
+    {
+      method: "getEncryptionKey",
+      channel: "credentials:encryption-key",
+      args: [],
+      expectedArgs: [],
+    },
     { method: "apiUrl", channel: "app:api-url", args: [], expectedArgs: [] },
     { method: "version", channel: "app:version", args: [], expectedArgs: [] },
     { method: "author", channel: "app:author", args: [], expectedArgs: [] },
@@ -635,6 +642,7 @@ describe("main.js IPC handler registration", () => {
       "API_TOKEN",
       "ENV_FILE",
       "ROOT_DIR",
+      "IS_PACKAGED",
       "fs",
       "path",
       "process",
@@ -664,6 +672,7 @@ describe("main.js IPC handler registration", () => {
       "test-api-token",
       path.join(tmpDir, ".env.local"),
       tmpDir,
+      true, // IS_PACKAGED
       fs,
       path,
       process,
@@ -687,6 +696,7 @@ describe("main.js IPC handler registration", () => {
     "dialog:open-file",
     "credentials:save",
     "credentials:status",
+    "credentials:encryption-key",
     "shell:open-path",
     "app:api-url",
     "app:version",
@@ -787,6 +797,24 @@ describe("main.js IPC handler registration", () => {
     expect(result).toHaveProperty("encryption_key");
     expect(result).toHaveProperty("hkdf_salt");
     expect(typeof result.smtp_password).toBe("boolean");
+  });
+
+  it("credentials:encryption-key returns the key and env file path", async () => {
+    const envFile = path.join(registeredHandlers._tmpDir, ".env.local");
+    fs.writeFileSync(envFile, 'GHOSTBACKUP_ENCRYPTION_KEY="file-key-123"\n');
+    const result = await registeredHandlers["credentials:encryption-key"]({});
+    expect(result).toEqual({ key: "file-key-123", envFile, packaged: true });
+  });
+
+  it("credentials:encryption-key returns null when no key exists", async () => {
+    const previous = process.env.GHOSTBACKUP_ENCRYPTION_KEY;
+    delete process.env.GHOSTBACKUP_ENCRYPTION_KEY;
+    try {
+      const result = await registeredHandlers["credentials:encryption-key"]({});
+      expect(result.key).toBeNull();
+    } finally {
+      if (previous !== undefined) process.env.GHOSTBACKUP_ENCRYPTION_KEY = previous;
+    }
   });
 
   it("shell:open-path rejects empty paths", async () => {

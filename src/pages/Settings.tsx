@@ -85,6 +85,9 @@ export default function Settings() {
   const [watcherMsg, setWatcherMsg] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
+  const [currentKey, setCurrentKey] = useState<{ key: string; envFile: string } | null>(null);
+  const [showKey, setShowKey] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
   const [drillStatus, setDrillStatus] = useState<DrillStatus | null>(null);
   const [healthData, setHealthData] = useState<HealthData | null>(null);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
@@ -111,6 +114,15 @@ export default function Settings() {
       .securityStatus?.()
       .then((sec) => {
         if (sec) setSecurityStatus(sec);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    window.ghostbackup
+      ?.getEncryptionKey?.()
+      .then((info) => {
+        if (info?.key) setCurrentKey({ key: info.key, envFile: info.envFile });
       })
       .catch(() => {});
   }, []);
@@ -194,6 +206,17 @@ export default function Settings() {
     } catch (e) {
       setError(e as Error);
     }
+  };
+
+  const copyCurrentKey = () => {
+    if (!currentKey) return;
+    navigator.clipboard
+      .writeText(currentKey.key)
+      .then(() => {
+        setKeyCopied(true);
+        setTimeout(() => setKeyCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   if (loading) return <LoadingState />;
@@ -1029,22 +1052,18 @@ export default function Settings() {
           </span>
         </div>
         <div className="text-sm text-secondary mb-16 measure">
-          GhostBackup encrypts all backup files with AES-256-GCM (streaming). The key lives
-          exclusively in
-          <code
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: 12,
-              background: "var(--bg-raised)",
-              padding: "1px 5px",
-              borderRadius: 3,
-              margin: "0 4px",
-            }}
-          >
-            .env.local
-          </code>
-          and is never written to disk or sent over the network.
+          GhostBackup encrypts all backup files with AES-256-GCM (streaming). The key is kept in
+          Windows Credential Manager and in the key file on this PC. Keep a copy on a separate
+          device. If you lose it, your backups cannot be opened.
         </div>
+        {currentKey && (
+          <div className="text-sm text-secondary mb-16" style={{ wordBreak: "break-all" }}>
+            Key file:{" "}
+            <code style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+              {currentKey.envFile}
+            </code>
+          </div>
+        )}
         <div className="flex items-center gap-12 mb-16">
           <span className={`pill ${cfg?.encryption_active ? "pill-success" : "pill-idle"}`}>
             {cfg?.encryption_active ? "Encryption Active" : "Encryption Inactive"}
@@ -1085,7 +1104,17 @@ export default function Settings() {
             </div>
           )}
         </div>
-        <div className="flex gap-10 items-center">
+        <div className="flex gap-10 items-center" style={{ flexWrap: "wrap" }}>
+          {currentKey && (
+            <>
+              <button className="btn btn-secondary btn-sm" onClick={copyCurrentKey}>
+                {keyCopied ? "Copied" : "Copy Key"}
+              </button>
+              <button className="btn btn-secondary btn-sm" onClick={() => setShowKey((v) => !v)}>
+                {showKey ? "Hide Key" : "Show Key"}
+              </button>
+            </>
+          )}
           <button
             className="btn btn-secondary btn-sm"
             onClick={async () => {
@@ -1100,6 +1129,11 @@ export default function Settings() {
           >
             Generate New Key
           </button>
+          {showKey && currentKey && (
+            <div className="key-display" style={{ width: "100%", marginTop: 4, marginBottom: 0 }}>
+              {currentKey.key}
+            </div>
+          )}
           {keyMsg && (
             <span
               style={{
