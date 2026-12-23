@@ -4,6 +4,16 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.0.2 — Key Backup Prompt and Smoke Test
+
+### Added
+- **First-run key backup dialog.** The installed app shows the encryption key and the `.env.local` path once. Users can copy the key before they continue.
+- **Key controls in Settings.** Settings shows the key file path and has Copy Key and Show/Hide Key buttons.
+- **Packaged app smoke test.** CI builds the unpacked Windows app, launches it, and checks health, encryption, the config file, the database, the key file and reports.
+
+### Changed
+- The setup guide covers the installed app data folder and first-run key backup.
+
 ## v4.0.1 — Installer Startup Fix
 
 ### Fixed
