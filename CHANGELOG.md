@@ -4,6 +4,18 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.0.1 — Installer Startup Fix
+
+### Fixed
+- **Installed app starts without a system Python install.** The Windows installer now includes a bundled Python runtime and all backend packages.
+- **Packaged app reads its backend from `resources\backend`.** The backend no longer tries to run from inside `app.asar`.
+- **Writable data folder.** Packaged builds store `config.yaml`, `ghostbackup.db`, reports and `.env.local` in `%APPDATA%\ghostbackup`.
+- **First-run encryption key.** The first launch generates a Fernet key and HKDF salt in `.env.local`, so the backend starts with encryption on.
+- **Cleaner installer payload.** Local virtual environments, databases, configs and tests are excluded from the package.
+
+### Added
+- **UI motion and polish.** Page and panel entrances, card hover depth, sidebar active marker, progress shimmer, skeleton shimmer, modal and alert transitions, and splash animation.
+
 ## v4.0.0 — Cloud Sync, Ransomware Guard, Imaging and Central Console
 
 ### Added

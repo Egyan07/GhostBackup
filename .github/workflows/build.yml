@@ -48,6 +48,9 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r backend/requirements.txt
 
+      - name: Bundle Python runtime
+        run: python scripts/bundle_python.py
+
       - name: Build React frontend
         run: npm run build
 

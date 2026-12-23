@@ -1,6 +1,6 @@
 {
   "name": "ghostbackup",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "description": "Encrypted Windows backup, ransomware protection, recovery media and central console",
   "author": "Egyan07",
   "license": "MIT",
@@ -79,6 +79,15 @@
       "dist/**/*",
       "electron/**/*",
       "backend/**/*",
+      "!**/.venv/**",
+      "!**/__pycache__/**",
+      "!**/.pytest_cache/**",
+      "!**/.mypy_cache/**",
+      "!backend/ghostbackup.db*",
+      "!backend/config/config.yaml",
+      "!backend/config/console.yaml",
+      "!backend/config/console.setup.token",
+      "!backend/reports/**",
       "backend/config/**/*",
       "assets/**/*",
       "package.json"
@@ -88,14 +97,24 @@
         "from": "backend",
         "to": "backend",
         "filter": [
-          "**/*"
+          "**/*",
+          "!**/.venv/**",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/.mypy_cache/**",
+          "!ghostbackup.db*",
+          "!config/config.yaml",
+          "!config/console.yaml",
+          "!config/console.setup.token",
+          "!reports/**",
+          "!tests/**"
         ]
       },
       {
         "from": "backend/config",
         "to": "config",
         "filter": [
-          "**/*"
+          "*.example"
         ]
       },
       {
@@ -126,6 +145,10 @@
         "filter": [
           "ghostbackup-recovery.exe"
         ]
+      },
+      {
+        "from": "build/python",
+        "to": "python"
       }
     ],
     "win": {

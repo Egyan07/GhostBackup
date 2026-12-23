@@ -10,6 +10,7 @@ import asyncio
 import base64
 import html as _html
 import logging
+import os
 import smtplib
 import ssl
 import threading
@@ -26,7 +27,7 @@ from utils import fmt_bytes as _fmt_bytes
 
 logger = logging.getLogger("reporter")
 
-REPORT_DIR = Path(__file__).parent / "reports"
+REPORT_DIR = Path(os.getenv("GHOSTBACKUP_REPORT_DIR", str(Path(__file__).parent / "reports")))
 
 # Print-first report: white page, Archivo type, hairline rules, stamp red accent.
 _HEALTH_REPORT_CSS = """

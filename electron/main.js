@@ -22,6 +22,7 @@ const fs = require("fs");
 const http = require("http");
 const crypto = require("crypto");
 const { spawn, execSync, execFileSync } = require("child_process");
+const { resolvePaths, pickPython, ensurePackagedData } = require("./paths");
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const API_PORT = Number(process.env.GHOSTBACKUP_API_PORT || 8765);
@@ -30,11 +31,19 @@ const API_HEALTH_URL = `${API_URL}/health`;
 const HEALTH_TIMEOUT = 30000;
 const IS_DEV = process.argv.includes("--dev") || process.env.NODE_ENV === "development";
 const IS_WIN = process.platform === "win32";
+const IS_PACKAGED = app.isPackaged === true;
 
 const ROOT_DIR = path.join(__dirname, "..");
-const BACKEND_DIR = path.join(ROOT_DIR, "backend");
+const PATHS = resolvePaths({
+  isPackaged: IS_PACKAGED,
+  resourcesPath: process.resourcesPath,
+  rootDir: ROOT_DIR,
+  userData: app.getPath("userData"),
+  isWin: IS_WIN,
+});
+const BACKEND_DIR = PATHS.backendDir;
 const ICON_PATH = path.join(ROOT_DIR, "assets", "icon.png");
-const ENV_FILE = path.join(ROOT_DIR, ".env.local");
+const ENV_FILE = PATHS.envFile;
 
 const LAUNCHED_AT_STARTUP = process.argv.includes("--startup-minimized");
 
@@ -294,22 +303,31 @@ function loadEnvFile() {
       .replace(/^["']|["']$/g, "");
     if (!process.env[key]) process.env[key] = val;
   }
-  console.log("[main] Loaded .env.local");
+  console.log(`[main] Loaded env from ${ENV_FILE}`);
 }
 
 // ── Python backend spawning ───────────────────────────────────────────────────
 function getPythonExecutable() {
-  if (IS_WIN) {
-    const bundled = path.join(ROOT_DIR, "python", "python.exe");
-    if (fs.existsSync(bundled)) return bundled;
-    return "python";
-  }
-  return "python3";
+  return pickPython({
+    isPackaged: IS_PACKAGED,
+    isWin: IS_WIN,
+    bundledPython: PATHS.bundledPython,
+    exists: (p) => fs.existsSync(p),
+  });
 }
 
 function spawnPythonBackend() {
   const python = getPythonExecutable();
   const script = path.join(BACKEND_DIR, "api.py");
+
+  if (!python) {
+    console.error(`[main] Bundled Python runtime not found: ${PATHS.bundledPython}`);
+    showFatalError(
+      "Backend runtime missing",
+      `The bundled Python runtime was not found at:\n${PATHS.bundledPython}\n\nReinstall GhostBackup.`
+    );
+    return null;
+  }
 
   if (!fs.existsSync(script)) {
     console.error(`[main] Backend script not found: ${script}`);
@@ -320,12 +338,16 @@ function spawnPythonBackend() {
   console.log(`[main] Starting Python backend: ${python} ${script}`);
 
   const proc = spawn(python, [script], {
-    cwd: BACKEND_DIR,
+    cwd: PATHS.workDir,
     env: {
       ...process.env,
       PYTHONUNBUFFERED: "1",
+      PYTHONNOUSERSITE: "1",
       GHOSTBACKUP_API_PORT: String(API_PORT),
       GHOSTBACKUP_API_TOKEN: API_TOKEN,
+      GHOSTBACKUP_CONFIG: process.env.GHOSTBACKUP_CONFIG || PATHS.configFile,
+      GHOSTBACKUP_DB_PATH: process.env.GHOSTBACKUP_DB_PATH || PATHS.dbFile,
+      GHOSTBACKUP_REPORT_DIR: process.env.GHOSTBACKUP_REPORT_DIR || PATHS.reportDir,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -352,8 +374,11 @@ function spawnPythonBackend() {
   proc.on("error", (err) => {
     console.error(`[main] Failed to spawn Python: ${err.message}`);
     showFatalError(
-      "Python not found",
-      `Could not start the backend.\n\nError: ${err.message}\n\nMake sure Python 3.10+ is installed.`
+      "Backend failed to start",
+      `Could not start the backend.\n\nError: ${err.message}\n\n` +
+        (IS_PACKAGED
+          ? "Reinstall GhostBackup and try again."
+          : "Make sure Python 3.10+ is installed and run pip install -r backend/requirements.txt.")
     );
   });
 
@@ -592,6 +617,7 @@ function registerIpcHandlers() {
     if (safeValue !== value) return { error: "Invalid characters in credential value" };
     try {
       process.env[key] = safeValue;
+      fs.mkdirSync(path.dirname(ENV_FILE), { recursive: true });
       let envContent = fs.existsSync(ENV_FILE) ? fs.readFileSync(ENV_FILE, "utf8") : "";
       const regex = new RegExp(`^${key}=.*$`, "m");
       if (regex.test(envContent)) {
@@ -707,6 +733,10 @@ function showBackendCrashNotification(exitCode) {
 app.whenReady().then(async () => {
   console.log("[main] App ready — starting GhostBackup");
 
+  if (IS_PACKAGED) {
+    fs.mkdirSync(PATHS.dataDir, { recursive: true });
+    ensurePackagedData(PATHS);
+  }
   loadEnvFile();
   registerIpcHandlers();
   startNotifyServer();
@@ -731,7 +761,9 @@ app.whenReady().then(async () => {
     showFatalError(
       "Backend Startup Failed",
       `GhostBackup's Python backend did not start within 30 seconds.\n\n${err.message}\n\n` +
-        `Check that Python 3.10+ is installed and run:\npip install -r backend/requirements.txt`
+        (IS_PACKAGED
+          ? "Reinstall GhostBackup and try again."
+          : "Check that Python 3.10+ is installed and run:\npip install -r backend/requirements.txt")
     );
     app.quit();
     return;

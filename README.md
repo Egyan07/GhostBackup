@@ -37,7 +37,7 @@ It was built for a small accounting firm in the UK that must keep seven years of
 
 ## Install
 
-**Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds desktop and Start menu shortcuts.
+**Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds desktop and Start menu shortcuts. The installer includes its own Python runtime, so you do not need to install Python or packages. Your settings, database, reports and `.env.local` live in `%APPDATA%\ghostbackup`.
 
 **From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
 
@@ -96,7 +96,7 @@ The app gives you the tools for a retention policy. It is not a compliance certi
 
 ## Configuration
 
-`backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
+For a source install, `backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. For the installed app the same file is in `%APPDATA%\ghostbackup\config\config.yaml`. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
 
 | Variable | When it is needed | What it holds |
 |---|---|---|
