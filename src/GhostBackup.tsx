@@ -1,4 +1,4 @@
-import { useState, useEffect, type ComponentType } from "react";
+import { useState, useEffect, useRef, type ComponentType } from "react";
 import AlertBell from "./components/AlertBell";
 import Dashboard from "./pages/Dashboard";
 import LiveRun from "./pages/LiveRun";
@@ -82,11 +82,16 @@ export default function App() {
   const [appVersion, setAppVersion] = useState("v3.0.0");
   const [appAuthor, setAppAuthor] = useState("");
   const [theme, setTheme] = useState(() => localStorage.getItem("gb-theme") || "light");
+  const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
     localStorage.setItem("gb-theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [screen]);
 
   useEffect(() => {
     window.ghostbackup?.version?.().then((v) => {
@@ -194,7 +199,9 @@ export default function App() {
 
       <div className="main">
         <header className="topbar">
-          <div className="topbar-title">{PAGE_TITLES[screen]}</div>
+          <div className="topbar-title" key={screen}>
+            {PAGE_TITLES[screen]}
+          </div>
           <div className="topbar-meta">
             <div className="meta-item">
               Next run<span className="mono">{formatNextRun(health)}</span>
@@ -209,12 +216,14 @@ export default function App() {
               aria-label={theme === "dark" ? "Use light theme" : "Use dark theme"}
               title={theme === "dark" ? "Use light theme" : "Use dark theme"}
             >
-              <Icon name={theme === "dark" ? "sun" : "moon"} size={15} />
+              <span className="theme-icon" key={theme}>
+                <Icon name={theme === "dark" ? "sun" : "moon"} size={15} />
+              </span>
             </button>
             <AlertBell />
           </div>
         </header>
-        <div className="content">
+        <div className="content" ref={contentRef}>
           <PageView screen={screen} />
         </div>
       </div>

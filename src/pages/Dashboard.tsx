@@ -106,7 +106,7 @@ export default function Dashboard() {
             <span className="run-band-meta mono">{active.files_transferred} files</span>
           </div>
           <div className="prog-track">
-            <div className="prog-fill" style={{ width: `${active.overall_pct || 0}%` }} />
+            <div className="prog-fill is-active" style={{ width: `${active.overall_pct || 0}%` }} />
           </div>
         </section>
       )}

@@ -11,7 +11,18 @@ body.splash-active {
   align-items: center;
   justify-content: center;
   height: 100vh;
-  background: var(--paper, #e7e9e3);
+  background:
+    radial-gradient(
+      520px 300px at 50% 38%,
+      color-mix(in srgb, var(--stamp, #9b2d26) 7%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      420px 260px at 0% 0%,
+      color-mix(in srgb, var(--info, #1f5570) 6%, transparent),
+      transparent 70%
+    ),
+    var(--paper, #e7e9e3);
   color: var(--ink, #16201c);
   font-family: var(--font-sans, "Archivo", sans-serif);
   -webkit-font-smoothing: antialiased;
@@ -25,6 +36,7 @@ body.splash-active {
   gap: 0;
   padding: 0 32px;
   text-align: center;
+  animation: splash-rise 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .logo {
@@ -32,6 +44,7 @@ body.splash-active {
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--ink, #16201c);
+  animation: splash-mark 520ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 .sub {
@@ -41,6 +54,7 @@ body.splash-active {
   font-size: 11px;
   letter-spacing: 0.01em;
   color: var(--ink-3, #6b776f);
+  animation: splash-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
 }
 
 .status {
@@ -50,14 +64,59 @@ body.splash-active {
   margin-top: 34px;
   font-size: 12px;
   color: var(--ink-2, #54615b);
+  animation: splash-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) 220ms both;
 }
 
 .dot {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--ok, #22684a);
   animation: splash-pulse 1.6s ease-in-out infinite;
+}
+
+.dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 1px solid var(--ok, #22684a);
+  border-radius: 50%;
+  animation: splash-ping 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes splash-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes splash-mark {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes splash-ping {
+  0% {
+    transform: scale(0.7);
+    opacity: 0.7;
+  }
+  70%,
+  100% {
+    transform: scale(2.1);
+    opacity: 0;
+  }
 }
 
 @keyframes splash-pulse {

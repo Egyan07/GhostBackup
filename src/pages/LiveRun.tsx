@@ -158,7 +158,10 @@ export default function LiveRun() {
         </div>
 
         <div className="prog-track prog-track-lg">
-          <div className="prog-fill" style={{ width: `${pct}%` }} />
+          <div
+            className={`prog-fill ${isRunning ? "is-active" : ""}`}
+            style={{ width: `${pct}%` }}
+          />
         </div>
       </section>
 
@@ -182,7 +185,7 @@ export default function LiveRun() {
                   </div>
                   <div className="prog-track">
                     <div
-                      className={`prog-fill ${lib.pct === 100 ? "success" : ""}`}
+                      className={`prog-fill ${lib.pct === 100 ? "success" : isRunning ? "is-active" : ""}`}
                       style={{ width: `${lib.pct || 0}%` }}
                     />
                   </div>

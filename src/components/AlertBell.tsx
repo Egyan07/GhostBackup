@@ -80,7 +80,7 @@ export default function AlertBell() {
   return (
     <div className="alerts" ref={panelRef}>
       <button
-        className="icon-btn alerts-trigger"
+        className={`icon-btn alerts-trigger ${unread > 0 ? "has-unread" : ""}`}
         aria-label="Alerts"
         aria-expanded={open}
         onClick={() => {
@@ -88,9 +88,11 @@ export default function AlertBell() {
           if (!open) fetchAlerts();
         }}
       >
-        <Icon name="bell" size={15} />
+        <span className="bell-icon">
+          <Icon name="bell" size={15} />
+        </span>
         {unread > 0 && (
-          <span className={`alerts-count ${topAlert ? "is-bad" : ""}`}>
+          <span key={unread} className={`alerts-count ${topAlert ? "is-bad" : ""}`}>
             {unread > 9 ? "9+" : unread}
           </span>
         )}
