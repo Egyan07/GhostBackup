@@ -47,7 +47,7 @@ export interface AgentView {
   last_run_bytes_transferred: number;
   last_run_duration_seconds: number;
   online: boolean;
-  health: "offline" | "paused" | "ok" | "warning" | "error" | "unknown";
+  health: "offline" | "paused" | "ok" | "warning" | "error" | "interrupted" | "unknown";
 }
 
 export interface AgentRun {

@@ -113,7 +113,7 @@ def client():
 
 def _setup_restore_mocks(api_module):
     """Configure mocks so restore endpoint reaches validation logic."""
-    api_module._manifest.get_run.return_value = {"id": 1, "status": "completed"}
+    api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
     api_module._manifest.get_files.return_value = [
         {"name": "f.txt", "backup_path": "/tmp/f.txt", "size": 100}
     ]

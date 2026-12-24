@@ -426,6 +426,44 @@ class ManifestDB:
         logger.info(f"Run #{run_id} finalized — {status}")
         self.checkpoint()
 
+    def recover_interrupted_runs(self) -> list[int]:
+        """Mark runs left as running by a previous process as interrupted."""
+        now = datetime.now(timezone.utc)
+        recovered: list[int] = []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, started_at, errors FROM runs WHERE status = 'running'"
+            ).fetchall()
+            for row in rows:
+                run_id = int(row["id"])
+                errors: list[dict[str, Any]] = []
+                try:
+                    parsed = json.loads(row["errors"] or "[]")
+                    if isinstance(parsed, list):
+                        errors = parsed
+                except (TypeError, ValueError):
+                    pass
+                errors.append({
+                    "library": "",
+                    "error": "Backup was interrupted when GhostBackup closed",
+                })
+                try:
+                    duration = max(
+                        0,
+                        int((now - datetime.fromisoformat(row["started_at"])).total_seconds()),
+                    )
+                except (TypeError, ValueError):
+                    duration = 0
+                self._conn.execute(
+                    "UPDATE runs SET status = 'interrupted', finished_at = ?, "
+                    "duration_seconds = ?, errors = ? WHERE id = ?",
+                    (now.isoformat(), duration, json.dumps(errors), run_id),
+                )
+                recovered.append(run_id)
+            if recovered:
+                self._conn.commit()
+        return recovered
+
     def mark_run_pruned(self, run_date_start: str, run_date_end: str) -> None:
         """
         Mark runs within an explicit date range as pruned.

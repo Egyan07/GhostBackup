@@ -80,6 +80,8 @@ _reporter:   Optional[Reporter]        = None
 _syncer:     Optional[LocalSyncer]     = None
 _watcher:    Optional[FileWatcher]     = None
 _active_run: Optional[dict]  = None
+_run_in_progress: bool = False  # true until the run worker has fully exited
+_RUN_ACTIVE_STATUSES = ("running", "cancelling")
 _run_mutex:  threading.Lock = threading.Lock()  # protects _active_run mutations from thread pool
 _restore_active = False
 _cloud_state: dict[str, Any] = {
@@ -128,6 +130,34 @@ def _get_active_run_snapshot() -> Optional[dict]:
     """Thread-safe snapshot of the current active run."""
     with _run_mutex:
         return dict(_active_run) if _active_run else None
+
+
+def _run_is_active_locked() -> bool:
+    """True while a run is running, cancelling, or finishing cleanup. Hold _run_mutex."""
+    return _run_in_progress or bool(
+        _active_run and _active_run.get("status") in _RUN_ACTIVE_STATUSES
+    )
+
+
+def _run_is_active() -> bool:
+    """Thread-safe check for an active or cancelling run."""
+    with _run_mutex:
+        return _run_is_active_locked()
+
+
+def _recover_interrupted_runs(manifest: "ManifestDB", reporter: "Reporter") -> list[int]:
+    """Mark stale running runs from a previous process and add one warning alert."""
+    recovered = manifest.recover_interrupted_runs()
+    if not isinstance(recovered, list) or not recovered:
+        return []
+    runs_text = ", ".join(f"#{rid}" for rid in recovered)
+    logger.warning(f"Marked interrupted backup run(s): {runs_text}")
+    reporter.alerts.add(
+        "warn",
+        "Backup interrupted",
+        f"GhostBackup closed during backup run {runs_text}. Start a new backup when ready.",
+    )
+    return recovered
 
 # ── Rate limiter ──────────────────────────────────────────────────────────────
 _limiter = Limiter(key_func=get_remote_address)
@@ -230,6 +260,8 @@ async def lifespan(app: FastAPI):
     _reporter  = Reporter(_config, manifest=_manifest)
     _syncer    = LocalSyncer(_config, _manifest)
     _scheduler = BackupScheduler(_config, run_backup_job, reporter=_reporter)
+
+    _recover_interrupted_runs(_manifest, _reporter)
 
     _reporter.set_notify_callback(_desktop_notify)
     _scheduler.set_manifest(_manifest)
@@ -1008,7 +1040,7 @@ async def run_backup_job(
     scheduler: Optional[BackupScheduler] = None,
     wait_for_active: bool = False,
 ) -> None:
-    global _active_run
+    global _active_run, _run_in_progress
     # Fall back to module-level globals when called from the scheduler
     # or watcher (which cannot inject dependencies)
     cfg      = cfg      or _config
@@ -1032,7 +1064,7 @@ async def run_backup_job(
 
     while True:
         with _run_mutex:
-            if not (_active_run and _active_run.get("status") == "running"):
+            if not _run_is_active_locked():
                 ssd_status = syncer.check_ssd()
                 if ssd_status["status"] != "ok":
                     err = ssd_status.get("error", "SSD unavailable")
@@ -1047,6 +1079,7 @@ async def run_backup_job(
                 if run_id is None:
                     raise RuntimeError("Failed to create backup run in manifest DB")
                 _active_run = _new_run_state(run_id, full)
+                _run_in_progress = True
                 break
         if not wait_for_active:
             logger.warning("Backup already running — skipping duplicate trigger")
@@ -1179,7 +1212,7 @@ async def run_backup_job(
                                 speed_window["ts"]    = time.monotonic()
 
                     for f_idx, file_meta in enumerate(changed_files):
-                        if _active_run.get("status") == "cancelled":
+                        if _active_run.get("status") == "cancelling":
                             break
 
                         try:
@@ -1283,23 +1316,28 @@ async def run_backup_job(
             final_status = "failed"
 
         with _run_mutex:
-            # If the run was cancelled by the user, preserve that status —
-            # do not overwrite it with success/partial from the post-cancel work.
-            if _active_run.get("status") == "cancelled":
+            # A cancelled run stays "cancelling" in the live state until cleanup ends.
+            if _active_run.get("status") == "cancelling":
                 final_status = "cancelled"
             if ransomware_hit:
                 final_status = "failed"
-            _active_run["status"]      = final_status
+            finish_iso = datetime.now(timezone.utc).isoformat()
             _active_run["overall_pct"] = 100
-            _active_run["finished_at"] = datetime.now(timezone.utc).isoformat()
+            if final_status == "cancelled":
+                _active_run["status"] = "cancelling"
+            else:
+                _active_run["status"] = final_status
+                _active_run["finished_at"] = finish_iso
 
-        manifest.finalize_run(run_id, _active_run)
+        run_state = {**_active_run, "status": final_status, "finished_at": finish_iso}
+        manifest.finalize_run(run_id, run_state)
 
         if not ransomware_hit:
             await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
         await _backup_manifest_to_ssd(cfg=cfg, manifest=manifest)
         if not ransomware_hit:
-            await reporter.send_run_report(_active_run)
+            report_state = {**_active_run, "status": final_status, "finished_at": finish_iso}
+            await reporter.send_run_report(report_state)
         try:
             console_enabled = getattr(cfg, "console_enabled", False)
             console_token = getattr(cfg, "console_agent_token", "")
@@ -1342,6 +1380,11 @@ async def run_backup_job(
             except Exception as offline_err:
                 logger.warning(f"Auto offline copy failed: {offline_err}")
 
+        with _run_mutex:
+            if final_status == "cancelled":
+                _active_run["status"] = "cancelled"
+                _active_run["finished_at"] = finish_iso
+
         logger.info(f"Run #{run_id} complete — {final_status}")
 
         if final_status == "success" and scheduler:
@@ -1352,7 +1395,8 @@ async def run_backup_job(
         with _run_mutex:
             _active_run["status"]      = "failed"
             _active_run["finished_at"] = datetime.now(timezone.utc).isoformat()
-        manifest.finalize_run(run_id, _active_run)
+            fatal_state = dict(_active_run)
+        manifest.finalize_run(run_id, fatal_state)
         await reporter.alert_and_notify(
             level="critical", title="GhostBackup fatal error",
             body=str(fatal_err), run_id=run_id, send_email=True,
@@ -1367,6 +1411,8 @@ async def run_backup_job(
             syncer.clear_shadow_map()
         except Exception:
             pass
+        with _run_mutex:
+            _run_in_progress = False
 
 
 async def _retry_locked_files(
@@ -1782,7 +1828,7 @@ async def restore_from_cloud(
         run = await asyncio.to_thread(cloud.get_run, req.run_id, True)
         if not run:
             raise HTTPException(404, f"Cloud run #{req.run_id} not found")
-        if run.get("status") == "failed":
+        if run.get("status") not in ("success", "partial"):
             raise_gb("GB-E040")
         files = await asyncio.to_thread(cloud.get_files, req.run_id, req.library)
         if req.subfolder:
@@ -2030,7 +2076,12 @@ async def start_run(request: Request, req: RunRequest, background_tasks: Backgro
             "then click Resume backups in Settings.",
         )
     with _run_mutex:
-        if _active_run and _active_run.get("status") == "running":
+        if _active_run and _active_run.get("status") == "cancelling":
+            raise HTTPException(
+                409,
+                "The cancelled backup is still stopping. Try again when it finishes.",
+            )
+        if _run_is_active_locked():
             raise_gb("GB-E020", 409)
     background_tasks.add_task(
         run_backup_job, req.full, req.sources,
@@ -2044,8 +2095,7 @@ async def stop_run():
     with _run_mutex:
         if not _active_run or _active_run.get("status") != "running":
             raise HTTPException(400, "No active run to stop")
-        _active_run["status"]      = "cancelled"
-        _active_run["finished_at"] = datetime.now(timezone.utc).isoformat()
+        _active_run["status"] = "cancelling"
     return {"message": "Run cancellation requested"}
 
 
@@ -2238,7 +2288,7 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
     run = manifest.get_run(req.run_id)
     if not run:
         raise HTTPException(404, f"Run #{req.run_id} not found")
-    if run["status"] == "failed":
+    if run.get("status") not in ("success", "partial"):
         raise_gb("GB-E040")
 
     files = manifest.get_files(req.run_id, library=req.library,
@@ -2351,7 +2401,7 @@ async def verify_backups(request: Request,
     Run manually or schedule weekly to catch SSD corruption early.
     Returns results synchronously so the UI can display them.
     """
-    if _active_run and _active_run.get("status") == "running":
+    if _run_is_active():
         raise_gb("GB-E060", 409)
 
     active_syncer = syncer or _syncer
@@ -2405,7 +2455,7 @@ async def run_prune(background_tasks: BackgroundTasks,
             409,
             "Prune is blocked while backups are paused after a possible ransomware attack.",
         )
-    if _active_run and _active_run.get("status") == "running":
+    if _run_is_active():
         raise_gb("GB-E061", 409)
     background_tasks.add_task(_do_prune, cfg, syncer, reporter)
     return {"message": "Prune job started"}

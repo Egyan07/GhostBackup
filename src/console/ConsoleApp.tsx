@@ -83,6 +83,8 @@ function healthLabel(agent: AgentView): string {
       return "Run partial";
     case "error":
       return "Run failed";
+    case "interrupted":
+      return "Run interrupted";
     case "offline":
       return "Offline";
     default:
@@ -97,6 +99,7 @@ function StatusDot({ tone }: { tone: string }) {
 function healthTone(agent: AgentView): string {
   if (agent.health === "ok") return "ok";
   if (agent.health === "paused" || agent.health === "warning") return "warn";
+  if (agent.health === "interrupted") return "warn";
   if (agent.health === "error") return "error";
   return "muted";
 }

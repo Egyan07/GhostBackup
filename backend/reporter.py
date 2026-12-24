@@ -299,6 +299,13 @@ class Reporter:
                 body=f"{failed} file(s) failed to transfer.",
                 run_id=run_id, send_email=False,
             )
+        elif status == "cancelled":
+            self.alerts.add(
+                "info",
+                f"Backup cancelled — Run #{run_id}",
+                f"{run_state.get('files_transferred', 0)} files transferred before stopping.",
+                run_id=run_id,
+            )
         else:
             self.alerts.add(
                 "info",
@@ -453,10 +460,14 @@ class Reporter:
         bytes_tx   = _fmt_bytes(run.get("bytes_transferred", 0))
         errors     = run.get("errors", [])
 
-        status_colour = {"success": "#34d399", "partial": "#fbbf24", "failed": "#f87171"}.get(
-            status, "#8b8fa8"
-        )
-        status_icon = {"success": "✓", "partial": "⚠", "failed": "✖"}.get(status, "•")
+        status_colour = {
+            "success": "#34d399", "partial": "#fbbf24", "failed": "#f87171",
+            "interrupted": "#f87171", "cancelled": "#fbbf24",
+        }.get(status, "#8b8fa8")
+        status_icon = {
+            "success": "✓", "partial": "⚠", "failed": "✖",
+            "interrupted": "✖", "cancelled": "■",
+        }.get(status, "•")
 
         _status_colours = {"success": "#34d399", "partial": "#fbbf24", "failed": "#f87171"}
         lib_rows = "".join(
@@ -591,6 +602,7 @@ _STATUS_TONES = {
     "success":   "st-success",
     "partial":   "st-partial",
     "failed":    "st-failed",
+    "interrupted": "st-failed",
     "running":   "st-info",
     "cancelled": "st-neutral",
 }
@@ -690,6 +702,9 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     elif latest_status == "cancelled":
         verdict, verdict_colour = "ATTENTION", "#a02c25"
         summary_line = f"Latest run #{esc(latest_id)} was cancelled."
+    elif latest_status == "interrupted":
+        verdict, verdict_colour = "ATTENTION", "#a02c25"
+        summary_line = f"Latest run #{esc(latest_id)} was interrupted."
     elif latest_status == "running":
         verdict, verdict_colour = "RUNNING", "#1f5570"
         summary_line = f"Run #{esc(latest_id)} is still running."

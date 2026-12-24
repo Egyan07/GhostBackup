@@ -43,6 +43,7 @@ def _make_manifest():
     m.get_latest_successful_run.return_value = None
     m.get_last_drill_completion.return_value = None
     m.get_last_verify.return_value = None
+    m.recover_interrupted_runs.return_value = []
     return m
 
 
@@ -192,19 +193,49 @@ class TestRunStart:
         client._api._active_run = {"status": "running"}
         assert client.post("/run/start", json={}).status_code == 409
 
+    def test_rejects_start_while_cancelling(self, client):
+        client._api._active_run = {"status": "cancelling"}
+        r = client.post("/run/start", json={})
+        assert r.status_code == 409
+        assert "stopping" in str(r.json()["detail"]).lower()
+
 
 # ── /run/stop ──────────────────────────────────────────────────────────────────
 
 class TestRunStop:
-    def test_cancels_running_job(self, client):
+    def test_requests_cancellation_for_running_job(self, client):
         client._api._active_run = {"status": "running"}
         r = client.post("/run/stop")
         assert r.status_code == 200
-        assert client._api._active_run["status"] == "cancelled"
+        assert client._api._active_run["status"] == "cancelling"
+
+    def test_error_when_already_cancelling(self, client):
+        client._api._active_run = {"status": "cancelling"}
+        assert client.post("/run/stop").status_code == 400
 
     def test_error_when_no_active_run(self, client):
         client._api._active_run = None
         assert client.post("/run/stop").status_code == 400
+
+
+class TestStartupRecovery:
+    def test_marks_interrupted_and_adds_warning_alert(self):
+        import api as api_module
+        manifest = MagicMock()
+        manifest.recover_interrupted_runs.return_value = [4, 7]
+        reporter = MagicMock()
+        assert api_module._recover_interrupted_runs(manifest, reporter) == [4, 7]
+        args = reporter.alerts.add.call_args.args
+        assert args[0] == "warn"
+        assert "#4" in args[2] and "#7" in args[2]
+
+    def test_no_alert_when_no_stale_runs(self):
+        import api as api_module
+        manifest = MagicMock()
+        manifest.recover_interrupted_runs.return_value = []
+        reporter = MagicMock()
+        assert api_module._recover_interrupted_runs(manifest, reporter) == []
+        reporter.alerts.add.assert_not_called()
 
 
 # ── /runs ──────────────────────────────────────────────────────────────────────
@@ -311,6 +342,16 @@ class TestRestore:
     def test_restore_from_failed_run_rejected(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"run_id": 1, "status": "failed"}
+        r = client.post("/restore", json={
+            "run_id": 1, "library": "Clients",
+            "destination": "C:\\Restore", "dry_run": True,
+        })
+        assert r.status_code == 400
+
+    @pytest.mark.parametrize("status", ["interrupted", "cancelled"])
+    def test_restore_from_incomplete_run_rejected(self, client, status):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {"run_id": 1, "status": status}
         r = client.post("/restore", json={
             "run_id": 1, "library": "Clients",
             "destination": "C:\\Restore", "dry_run": True,
@@ -741,7 +782,7 @@ class TestRestorePathTraversal:
 
     def test_dotdot_in_destination_blocked(self, client):
         import api as api_module
-        api_module._manifest.get_run.return_value = {"id": 1, "status": "completed"}
+        api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
         api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         resp = client.post("/restore", json={
             "run_id": 1,
@@ -753,7 +794,7 @@ class TestRestorePathTraversal:
 
     def test_null_byte_in_destination_blocked(self, client):
         import api as api_module
-        api_module._manifest.get_run.return_value = {"id": 1, "status": "completed"}
+        api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
         api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         resp = client.post("/restore", json={
             "run_id": 1,
@@ -769,7 +810,7 @@ class TestRestoreConcurrency:
     def test_concurrent_restore_rejected(self, client):
         """Second restore while first is running should be rejected."""
         import api as api_module
-        api_module._manifest.get_run.return_value = {"id": 1, "status": "completed"}
+        api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
         api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         api_module._syncer.restore_files.return_value = {"restored": 1, "failed": 0, "errors": []}
 

@@ -144,6 +144,8 @@ def _agent_view(agent: dict, now: Optional[datetime] = None) -> dict:
         health = "warning"
     elif agent.get("last_run_status") == "failed":
         health = "error"
+    elif agent.get("last_run_status") == "interrupted":
+        health = "interrupted"
     else:
         health = "unknown"
     total = agent.get("disk_total_bytes")

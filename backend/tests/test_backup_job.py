@@ -64,6 +64,7 @@ def _make_scheduler():
 
 def _reset():
     api_module._active_run = None
+    api_module._run_in_progress = False
 
 
 def _run(coro):
@@ -276,6 +277,22 @@ class TestRunBackupJobFailures:
 
         manifest.create_run.assert_not_called()
 
+    def test_run_in_progress_blocks_new_run_after_status_flips(self):
+        api_module._active_run = {"status": "success"}
+        api_module._run_in_progress = True
+        cfg      = _make_cfg()
+        manifest = _make_manifest()
+        syncer   = _make_syncer()
+        reporter = _make_reporter()
+
+        _run(run_backup_job(
+            full=False, sources=None,
+            cfg=cfg, manifest=manifest,
+            reporter=reporter, syncer=syncer,
+        ))
+
+        manifest.create_run.assert_not_called()
+
     def test_missing_source_folder_skips_library(self, tmp_path):
         """If the source path doesn't exist on disk, that library is skipped with an error."""
         cfg      = _make_cfg(source_path=str(tmp_path / "nonexistent"))
@@ -439,3 +456,75 @@ class TestWatcherQueueing:
 
         manifest.create_run.assert_called_once()
         manifest.finalize_run.assert_called_once()
+
+    def test_watcher_trigger_waits_for_cancelling_run(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=10)
+        syncer = _make_syncer()
+        reporter = _make_reporter()
+        api_module._active_run = {"status": "cancelling"}
+
+        async def finish_cancel(_seconds):
+            api_module._active_run["status"] = "cancelled"
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()), \
+             patch("api.asyncio.sleep", new=AsyncMock(side_effect=finish_cancel)):
+            _run(run_backup_job(
+                full=False, sources=["Accounts"],
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+                wait_for_active=True,
+            ))
+
+        manifest.create_run.assert_called_once()
+        manifest.finalize_run.assert_called_once()
+
+
+class TestRunBackupJobCancellation:
+    def setup_method(self):
+        _reset()
+
+    def test_cancel_stops_after_current_file_and_keeps_cancelling_until_cleanup(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        changed = [
+            {"name": "a.txt", "source_label": "Accounts", "original_path": str(src / "a.txt"),
+             "rel_path": "a.txt", "size": 10, "mtime": 1700000000.0, "xxhash": "a"},
+            {"name": "b.txt", "source_label": "Accounts", "original_path": str(src / "b.txt"),
+             "rel_path": "b.txt", "size": 10, "mtime": 1700000000.0, "xxhash": "b"},
+        ]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=5)
+        syncer = _make_syncer(changed_files=changed)
+        reporter = _make_reporter()
+
+        def copy_and_request_cancel(file_meta, run_id, on_progress=None):
+            api_module._active_run["status"] = "cancelling"
+            return "/fake/ssd/Accounts/a.txt"
+
+        syncer.copy_file.side_effect = copy_and_request_cancel
+        observed = {}
+
+        async def report(run_state):
+            observed["live"] = api_module._active_run["status"]
+            observed["report"] = run_state["status"]
+
+        reporter.send_run_report.side_effect = report
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        assert syncer.copy_file.call_count == 1
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["status"] == "cancelled"
+        assert observed == {"live": "cancelling", "report": "cancelled"}
+        assert api_module._active_run["status"] == "cancelled"
+        assert api_module._run_in_progress is False

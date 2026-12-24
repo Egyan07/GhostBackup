@@ -91,16 +91,30 @@ export default function Dashboard() {
     },
   ];
 
+  const activeBusy = active?.status === "running" || active?.status === "cancelling";
+
   return (
     <div className="flex flex-col gap-16">
       <ErrBanner error={error} onDismiss={() => setError(null)} />
 
-      {active?.status === "running" && (
+      {last?.status === "interrupted" && (
+        <div className="alert alert-warn" role="status">
+          <span className="alert-icon">
+            <Icon name="alert" size={15} />
+          </span>
+          <div>
+            <strong>Last backup was interrupted.</strong> GhostBackup closed before run #{last.id}{" "}
+            finished. This run cannot be restored. Start a new backup when ready.
+          </div>
+        </div>
+      )}
+
+      {activeBusy && (
         <section className="run-band" aria-live="polite">
           <div className="run-band-head">
             <span className="run-band-state">
               <span className="run-band-pulse" />
-              Backup in progress
+              {active?.status === "cancelling" ? "Cancelling backup" : "Backup in progress"}
             </span>
             <span className="mono run-band-pct">{active.overall_pct?.toFixed(0)}%</span>
             <span className="run-band-meta mono">{active.files_transferred} files</span>

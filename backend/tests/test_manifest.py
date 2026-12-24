@@ -66,6 +66,24 @@ def test_finalize_run_failed_status(db):
     assert run["files_failed"] == 5
 
 
+def test_recover_interrupted_runs_marks_running_runs(tmp_path):
+    db = ManifestDB(db_path=tmp_path / "recover.db")
+    run_id = db.create_run()
+    done_id = db.create_run()
+    db.finalize_run(done_id, {
+        "started_at": "2026-01-01T08:00:00+00:00",
+        "finished_at": "2026-01-01T08:01:00+00:00",
+        "status": "success",
+    })
+    assert db.recover_interrupted_runs() == [run_id]
+    run = db.get_run(run_id)
+    assert run["status"] == "interrupted"
+    assert run["finished_at"]
+    assert any("interrupted" in e["error"].lower() for e in run["errors"])
+    assert db.get_run(done_id)["status"] == "success"
+    assert db.recover_interrupted_runs() == []
+
+
 def test_get_run_not_found_returns_none(db):
     assert db.get_run(9999) is None
 

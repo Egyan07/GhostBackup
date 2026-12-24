@@ -430,6 +430,15 @@ def test_heartbeat_summary_only_alert_email_and_overview(client, store, monkeypa
     client.post(
         "/api/agents/heartbeat",
         headers=agent_headers,
+        json=_heartbeat_payload(runs=[{"id": 10, "status": "interrupted"}], alerts=[]),
+    )
+    assert (
+        client.get("/api/console/agents", headers=admin_headers).json()[0]["health"]
+        == "interrupted"
+    )
+    client.post(
+        "/api/agents/heartbeat",
+        headers=agent_headers,
         json=_heartbeat_payload(runs=[{"id": 9, "status": "partial"}], alerts=[]),
     )
     assert client.get("/api/console/agents", headers=admin_headers).json()[0]["health"] == "warning"

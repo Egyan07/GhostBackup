@@ -75,6 +75,25 @@ const FAILED_RUN = {
   folder_summary: {},
 };
 
+const INCOMPLETE_RUNS = [
+  {
+    id: 4,
+    status: "cancelled",
+    started_at: "2025-01-04T03:00:00",
+    files_transferred: 2,
+    bytes_human: "10 KB",
+    folder_summary: {},
+  },
+  {
+    id: 5,
+    status: "interrupted",
+    started_at: "2025-01-05T03:00:00",
+    files_transferred: 4,
+    bytes_human: "20 KB",
+    folder_summary: {},
+  },
+];
+
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.getRuns.mockResolvedValue([RUN_1, RUN_2]);
@@ -144,6 +163,15 @@ describe("RestoreUI — run list", () => {
     render(<RestoreUI />);
     await waitFor(() => expect(screen.getByText(/Run #1/)).toBeTruthy());
     expect(screen.queryByText(/Run #3/)).toBeNull();
+  });
+
+  it("filters out cancelled and interrupted runs", async () => {
+    apiMocks.getRuns.mockResolvedValue([RUN_1, ...INCOMPLETE_RUNS]);
+    apiMocks.getRun.mockResolvedValue(RUN_1);
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText(/Run #1/)).toBeTruthy());
+    expect(screen.queryByText(/Run #4/)).toBeNull();
+    expect(screen.queryByText(/Run #5/)).toBeNull();
   });
 
   it("shows empty state when no successful runs", async () => {

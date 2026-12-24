@@ -7,7 +7,9 @@ const CONFIG: Record<string, { cls: string; label: string }> = {
   failed: { cls: "pill-failed", label: "Failed" },
   partial: { cls: "pill-partial", label: "Partial" },
   running: { cls: "pill-running", label: "Running" },
+  cancelling: { cls: "pill-partial", label: "Cancelling" },
   cancelled: { cls: "pill-partial", label: "Cancelled" },
+  interrupted: { cls: "pill-failed", label: "Interrupted" },
   idle: { cls: "pill-idle", label: "Idle" },
 };
 

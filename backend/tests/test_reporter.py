@@ -193,6 +193,17 @@ class TestReporter:
         assert alert["level"] == "warn"
         assert "2" in alert["body"]
 
+    def test_send_run_report_cancelled_is_not_complete(self):
+        reporter = Reporter(_make_config())
+        asyncio.run(reporter.send_run_report({
+            "status": "cancelled", "run_id": 4,
+            "files_transferred": 3, "errors": [],
+        }))
+        alert = reporter.alerts.get_all()[0]
+        assert alert["level"] == "info"
+        assert "cancelled" in alert["title"].lower()
+        assert "complete" not in alert["title"].lower()
+
     def test_set_notify_callback_replaces_previous(self):
         reporter = Reporter(_make_config())
         calls_a  = []
@@ -311,6 +322,16 @@ class TestHealthReport:
         )
         assert "ATTENTION" in html
         assert "was cancelled" in html
+
+    def test_report_flags_an_interrupted_latest_run(self):
+        html = build_health_report_html(
+            [{"id": 7, "status": "interrupted", "started_at": "2026-04-01",
+              "files_transferred": 10, "bytes_human": "1.0 MB",
+              "duration_human": "1m", "files_failed": 0}],
+            {"version": "4.0.2"},
+        )
+        assert "ATTENTION" in html
+        assert "was interrupted" in html
 
     def test_report_flags_failed_verification(self):
         html = build_health_report_html(

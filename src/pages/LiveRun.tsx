@@ -33,7 +33,8 @@ export default function LiveRun() {
   const delayRef = useRef(5000);
 
   useEffect(() => {
-    delayRef.current = status?.status === "running" ? 1000 : 5000;
+    delayRef.current =
+      status?.status === "running" || status?.status === "cancelling" ? 1000 : 5000;
   }, [status?.status]);
 
   useEffect(() => {
@@ -74,12 +75,14 @@ export default function LiveRun() {
   };
 
   const isRunning = status?.status === "running";
+  const isCancelling = status?.status === "cancelling";
+  const isActive = isRunning || isCancelling;
   const pct = status?.overall_pct || 0;
   const feed = status?.feed || [];
   const libs = status?.libraries || {};
 
   const elapsed = (() => {
-    if (!status?.started_at || !isRunning) return null;
+    if (!status?.started_at || !isActive) return null;
     const raw = status.started_at.replace(/\+00:00$/, "Z");
     const utcStr = raw.endsWith("Z") ? raw : raw + "Z";
     const s = Math.floor((Date.now() - new Date(utcStr).getTime()) / 1000);
@@ -111,7 +114,7 @@ export default function LiveRun() {
             <div className="run-head-meta">
               <StatusPill status={status?.status || "idle"} />
               {elapsed && <span className="mono text-xs text-tertiary">{elapsed}</span>}
-              {isRunning && (
+              {isActive && (
                 <span className="mono text-xs text-tertiary">
                   {status.files_transferred} transferred
                   {status.files_failed > 0 ? (
@@ -125,7 +128,7 @@ export default function LiveRun() {
           </div>
 
           <div className="run-actions">
-            {!isRunning ? (
+            {!isActive ? (
               <>
                 <button
                   className="btn btn-primary"
@@ -150,8 +153,12 @@ export default function LiveRun() {
                 </button>
               </>
             ) : (
-              <button className="btn btn-danger" onClick={stopRun} disabled={stopping}>
-                {stopping ? "Stopping…" : "Stop"}
+              <button
+                className="btn btn-danger"
+                onClick={stopRun}
+                disabled={stopping || isCancelling}
+              >
+                {isCancelling ? "Cancelling…" : stopping ? "Stopping…" : "Stop"}
               </button>
             )}
           </div>
@@ -159,7 +166,7 @@ export default function LiveRun() {
 
         <div className="prog-track prog-track-lg">
           <div
-            className={`prog-fill ${isRunning ? "is-active" : ""}`}
+            className={`prog-fill ${isActive ? "is-active" : ""}`}
             style={{ width: `${pct}%` }}
           />
         </div>
@@ -185,7 +192,7 @@ export default function LiveRun() {
                   </div>
                   <div className="prog-track">
                     <div
-                      className={`prog-fill ${lib.pct === 100 ? "success" : isRunning ? "is-active" : ""}`}
+                      className={`prog-fill ${lib.pct === 100 ? "success" : isActive ? "is-active" : ""}`}
                       style={{ width: `${lib.pct || 0}%` }}
                     />
                   </div>

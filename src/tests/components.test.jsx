@@ -130,6 +130,16 @@ describe("StatusPill", () => {
     expect(screen.getByText("Cancelled")).toBeTruthy();
   });
 
+  it("renders 'Cancelling' for status=cancelling", () => {
+    render(<StatusPill status="cancelling" />);
+    expect(screen.getByText("Cancelling")).toBeTruthy();
+  });
+
+  it("renders 'Interrupted' for status=interrupted", () => {
+    render(<StatusPill status="interrupted" />);
+    expect(screen.getByText("Interrupted")).toBeTruthy();
+  });
+
   it("renders 'Idle' for status=idle", () => {
     render(<StatusPill status="idle" />);
     expect(screen.getByText("Idle")).toBeTruthy();

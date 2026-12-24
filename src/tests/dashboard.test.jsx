@@ -83,6 +83,28 @@ beforeEach(() => {
   apiMocks.dashboard.mockResolvedValue(BASE_DATA);
 });
 // ---------------------------------------------------------------------------
+// Cancelling and interrupted states
+// ---------------------------------------------------------------------------
+describe("Dashboard — run state notices", () => {
+  it("shows a notice when the last run was interrupted", async () => {
+    apiMocks.dashboard.mockResolvedValue({
+      ...BASE_DATA,
+      last_run: { ...BASE_DATA.last_run, id: 9, status: "interrupted" },
+    });
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText(/Last backup was interrupted/)).toBeTruthy());
+  });
+
+  it("shows a cancelling banner for an active cancelling run", async () => {
+    apiMocks.dashboard.mockResolvedValue({
+      ...BASE_DATA,
+      active_run: { status: "cancelling", overall_pct: 42, files_transferred: 3 },
+    });
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText("Cancelling backup")).toBeTruthy());
+  });
+});
+// ---------------------------------------------------------------------------
 // Loading & error states
 // ---------------------------------------------------------------------------
 describe("Dashboard — loading state", () => {

@@ -830,7 +830,7 @@ describe("main.js IPC handler registration", () => {
 
   it("shell:open-path opens valid directories", async () => {
     await registeredHandlers["shell:open-path"]({}, registeredHandlers._tmpDir);
-    expect(mockShell.openPath).toHaveBeenCalledWith(registeredHandlers._tmpDir);
+    expect(mockShell.openPath).toHaveBeenCalledWith(path.resolve(registeredHandlers._tmpDir));
   });
 
   it("startup:get returns a boolean", async () => {
@@ -1099,6 +1099,7 @@ describe("credential persistence to .env.local", () => {
   });
 
   it("sets restrictive file permissions (mode 0o600)", () => {
+    if (process.platform === "win32") return; // Windows ignores POSIX mode bits
     saveCredential(envFile, "KEY", "value");
     const stat = fs.statSync(envFile);
     // 0o600 = owner read+write only

@@ -55,7 +55,7 @@ export default function RestoreUI() {
     loader
       .then((d) => {
         if (cancelled) return;
-        const ok = (d || []).filter((r) => r.status !== "failed");
+        const ok = (d || []).filter((r) => r.status === "success" || r.status === "partial");
         setRuns(ok);
         if (ok[0]) selectRun(ok[0]);
       })

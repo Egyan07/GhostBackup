@@ -317,6 +317,21 @@ describe("LiveRun — start run", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Cancelling state
+// ---------------------------------------------------------------------------
+describe("LiveRun — cancelling state", () => {
+  it("shows a disabled Cancelling button and hides start buttons", async () => {
+    apiMocks.runStatus.mockResolvedValue({ ...RUNNING_STATUS, status: "cancelling" });
+    render(<LiveRun />);
+    await waitFor(() => expect(screen.getByText(/Cancelling/)).toBeTruthy());
+    const button = screen.getByText(/Cancelling/).closest("button");
+    expect(button.disabled).toBe(true);
+    expect(screen.queryByText(/Run Incremental/)).toBeNull();
+    expect(screen.queryByText(/Run Full Backup/)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Stop run
 // ---------------------------------------------------------------------------
 describe("LiveRun — stop run", () => {
