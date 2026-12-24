@@ -2446,6 +2446,9 @@ select.fi {
 }
 
 .topbar {
+  /* Keep the top bar above page content so popovers (Alerts) are not painted under animated cards. */
+  position: relative;
+  z-index: 100;
   background: color-mix(in srgb, var(--paper) 88%, var(--sheet));
   backdrop-filter: blur(10px);
   box-shadow: 0 1px 0 color-mix(in srgb, var(--sheet) 55%, transparent);
