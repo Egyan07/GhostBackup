@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 
 import uvicorn
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
@@ -438,6 +438,9 @@ class RestoreRequest(BaseModel):
     overwrite:   bool = False
     # Write each file back to the original_path recorded at backup time.
     use_original_path: bool = False
+    # "snapshot" restores the latest version of every file as of run_id.
+    # "changed" restores only files copied during run_id.
+    mode:        Literal["snapshot", "changed"] = "snapshot"
 
 
 class ConsoleEnrollRequest(BaseModel):
@@ -524,6 +527,7 @@ class CloudRestoreRequest(BaseModel):
     dry_run:           bool = True
     overwrite:         bool = False
     use_original_path: bool = False
+    mode:              Literal["snapshot", "changed"] = "snapshot"
 
 
 class SiteRequest(BaseModel):
@@ -1801,14 +1805,16 @@ async def get_cloud_run(
 async def get_cloud_run_files(
     run_id: int,
     library: Optional[str] = None,
+    mode: Literal["snapshot", "changed"] = Query(default="snapshot"),
     cfg: ConfigManager = Depends(provide_config),
     manifest: ManifestDB = Depends(get_manifest),
     syncer: Optional[LocalSyncer] = Depends(get_syncer),
 ):
     _require_cloud_restore(cfg, syncer)
     cloud = CloudSyncer(cfg, manifest, syncer)
+    loader = cloud.get_files if mode == "changed" else cloud.get_snapshot_files
     try:
-        return await asyncio.to_thread(cloud.get_files, run_id, library)
+        return await asyncio.to_thread(loader, run_id, library)
     except CloudError as exc:
         raise HTTPException(400, str(exc))
 
@@ -1830,7 +1836,8 @@ async def restore_from_cloud(
             raise HTTPException(404, f"Cloud run #{req.run_id} not found")
         if run.get("status") not in ("success", "partial"):
             raise_gb("GB-E040")
-        files = await asyncio.to_thread(cloud.get_files, req.run_id, req.library)
+        loader = cloud.get_files if req.mode == "changed" else cloud.get_snapshot_files
+        files = await asyncio.to_thread(loader, req.run_id, req.library)
         if req.subfolder:
             files = [f for f in files if req.subfolder in str(f.get("original_path", ""))]
         if req.paths is not None:
@@ -2140,6 +2147,7 @@ async def get_run(run_id: int, manifest: ManifestDB = Depends(get_manifest)):
     run = manifest.get_run(run_id)
     if not run:
         raise HTTPException(404, f"Run #{run_id} not found")
+    run["snapshot_summary"] = manifest.get_snapshot_library_summary(run_id)
     return run
 
 
@@ -2192,8 +2200,11 @@ async def get_run_logs(run_id: int, level: str = "ALL",
 
 @app.get("/runs/{run_id}/files")
 async def get_run_files(run_id: int, library: Optional[str] = None,
+                        mode: Literal["snapshot", "changed"] = Query(default="snapshot"),
                         manifest: ManifestDB = Depends(get_manifest)):
-    return manifest.get_files(run_id, library=library)
+    if mode == "changed":
+        return manifest.get_files(run_id, library=library)
+    return manifest.get_snapshot_files(run_id, library=library)
 
 
 @app.get("/config")
@@ -2291,8 +2302,12 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
     if run.get("status") not in ("success", "partial"):
         raise_gb("GB-E040")
 
-    files = manifest.get_files(req.run_id, library=req.library,
-                               subfolder=req.subfolder)
+    if req.mode == "changed":
+        files = manifest.get_files(req.run_id, library=req.library,
+                                   subfolder=req.subfolder)
+    else:
+        files = manifest.get_snapshot_files(req.run_id, library=req.library,
+                                            subfolder=req.subfolder)
     if req.paths is not None:
         wanted = set(req.paths)
         files = [f for f in files if f.get("original_path") in wanted]

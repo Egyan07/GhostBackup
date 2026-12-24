@@ -212,6 +212,107 @@ def test_get_latest_backed_up_files_returns_only_the_newest_version(db):
     assert rows[0]["backup_path"] == "/backup/Accounts/run_2/report.xlsx"
 
 
+def _finish_snapshot_run(db, run_id, status):
+    db.finalize_run(run_id, {
+        "started_at": "2026-01-01T08:00:00", "finished_at": "2026-01-01T08:01:00",
+        "status": status, "files_transferred": 1, "files_skipped": 0,
+        "files_failed": 0, "bytes_transferred": 100, "errors": [],
+    })
+
+
+def test_get_snapshot_files_includes_unchanged_files_from_earlier_runs(db):
+    run_1 = db.create_run(full_backup=True)
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "invoice.xlsx",
+        "original_path": "/data/Accounts/invoice.xlsx", "size": 100,
+        "xxhash": "invoice-old",
+    }, "/backup/1/invoice.xlsx")
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "report.xlsx",
+        "original_path": "/data/Accounts/report.xlsx", "size": 200,
+        "xxhash": "report",
+    }, "/backup/1/report.xlsx")
+    db.record_file(run_1, {
+        "source_label": "Photos", "name": "photo.jpg",
+        "original_path": "/data/Photos/photo.jpg", "size": 300,
+        "xxhash": "photo",
+    }, "/backup/1/photo.jpg")
+    _finish_snapshot_run(db, run_1, "success")
+
+    run_2 = db.create_run(full_backup=False)
+    db.record_file(run_2, {
+        "source_label": "Accounts", "name": "invoice.xlsx",
+        "original_path": "/data/Accounts/invoice.xlsx", "size": 120,
+        "xxhash": "invoice-new",
+    }, "/backup/2/invoice.xlsx")
+    _finish_snapshot_run(db, run_2, "success")
+
+    rows = db.get_snapshot_files(run_2)
+    by_name = {row["name"]: row for row in rows}
+    assert set(by_name) == {"invoice.xlsx", "report.xlsx", "photo.jpg"}
+    assert by_name["invoice.xlsx"]["xxhash"] == "invoice-new"
+    assert by_name["invoice.xlsx"]["backup_path"] == "/backup/2/invoice.xlsx"
+    assert by_name["report.xlsx"]["backup_path"] == "/backup/1/report.xlsx"
+    assert [row["name"] for row in db.get_files(run_2)] == ["invoice.xlsx"]
+
+    summary = db.get_snapshot_library_summary(run_2)
+    assert summary["Accounts"]["files_transferred"] == 2
+    assert summary["Photos"]["files_transferred"] == 1
+
+    old_rows = db.get_snapshot_files(run_1, library="Accounts")
+    assert {row["name"] for row in old_rows} == {"invoice.xlsx", "report.xlsx"}
+    assert next(
+        row for row in old_rows if row["name"] == "invoice.xlsx"
+    )["xxhash"] == "invoice-old"
+    assert {
+        row["name"] for row in db.get_snapshot_files(run_2, subfolder="Accounts")
+    } == {"invoice.xlsx", "report.xlsx"}
+
+
+def test_get_snapshot_files_excludes_failed_cancelled_and_interrupted_runs(db):
+    run_1 = db.create_run(full_backup=True)
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "a.txt",
+        "original_path": "/data/Accounts/a.txt", "size": 10, "xxhash": "old",
+    }, "/backup/1/a.txt")
+    _finish_snapshot_run(db, run_1, "success")
+
+    run_2 = db.create_run(full_backup=False)
+    db.record_file(run_2, {
+        "source_label": "Accounts", "name": "a.txt",
+        "original_path": "/data/Accounts/a.txt", "size": 10, "xxhash": "bad",
+    }, "/backup/2/a.txt")
+    _finish_snapshot_run(db, run_2, "failed")
+
+    run_3 = db.create_run(full_backup=False)
+    db.record_file(run_3, {
+        "source_label": "Accounts", "name": "b.txt",
+        "original_path": "/data/Accounts/b.txt", "size": 10, "xxhash": "b",
+    }, "/backup/3/b.txt")
+    _finish_snapshot_run(db, run_3, "cancelled")
+
+    run_4 = db.create_run(full_backup=False)
+    db.record_file(run_4, {
+        "source_label": "Accounts", "name": "c.txt",
+        "original_path": "/data/Accounts/c.txt", "size": 10, "xxhash": "c",
+    }, "/backup/4/c.txt")
+    _finish_snapshot_run(db, run_4, "interrupted")
+
+    run_5 = db.create_run(full_backup=False)
+    db.record_file(run_5, {
+        "source_label": "Accounts", "name": "d.txt",
+        "original_path": "/data/Accounts/d.txt", "size": 10, "xxhash": "partial",
+    }, "/backup/5/d.txt")
+    _finish_snapshot_run(db, run_5, "partial")
+
+    rows = db.get_snapshot_files(run_5)
+    assert {(row["name"], row["xxhash"]) for row in rows} == {
+        ("a.txt", "old"),
+        ("d.txt", "partial"),
+    }
+    assert db.get_snapshot_library_summary(run_5)["Accounts"]["files_transferred"] == 2
+
+
 # ── Hash cache ────────────────────────────────────────────────────────────────
 
 def test_get_file_hash_missing_returns_none(db):

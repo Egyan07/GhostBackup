@@ -1055,6 +1055,70 @@ class ManifestDB:
                 ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_snapshot_files(self, run_id: int, library: Optional[str] = None,
+                           subfolder: Optional[str] = None) -> list[dict]:
+        """Return the latest version of every file backed up up to run_id.
+
+        Uses only file copies from runs with status success or partial.
+        Rows from failed, cancelled, or interrupted runs are never used.
+        """
+        where = []
+        params: list = [run_id]
+        if library:
+            where.append("f.source_label = ?")
+            params.append(library)
+        if subfolder:
+            where.append("instr(f.original_path, ?) > 0")
+            params.append(subfolder)
+        sql = (
+            "SELECT f.* FROM files f "
+            "WHERE f.id = ("
+            "  SELECT MAX(f2.id) FROM files f2 "
+            "  JOIN runs r2 ON r2.id = f2.run_id "
+            "  WHERE f2.source_label = f.source_label "
+            "    AND f2.original_path = f.original_path "
+            "    AND r2.id <= ? AND r2.status IN ('success', 'partial')"
+            ")"
+        )
+        if where:
+            sql += " AND " + " AND ".join(where)
+        sql += " ORDER BY f.source_label, f.original_path"
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_snapshot_library_summary(self, run_id: int) -> dict[str, dict]:
+        """Return per-library file counts and sizes for the snapshot at run_id."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT s.source_label, COUNT(*) AS files_transferred,
+                          COALESCE(SUM(s.size), 0) AS bytes
+                   FROM (
+                       SELECT f.source_label, f.size
+                       FROM files f
+                       WHERE f.id = (
+                           SELECT MAX(f2.id) FROM files f2
+                           JOIN runs r2 ON r2.id = f2.run_id
+                           WHERE f2.source_label = f.source_label
+                             AND f2.original_path = f.original_path
+                             AND r2.id <= ?
+                             AND r2.status IN ('success', 'partial')
+                       )
+                   ) s
+                   GROUP BY s.source_label
+                   ORDER BY s.source_label""",
+                (run_id,),
+            ).fetchall()
+        return {
+            row["source_label"]: {
+                "status": "success",
+                "files_transferred": row["files_transferred"],
+                "files_failed": 0,
+                "size_gb": round((row["bytes"] or 0) / 1073741824, 2),
+            }
+            for row in rows
+        }
+
     def get_all_file_rows_for_cloud(self) -> list[dict]:
         """Return file rows with run status for cloud sync planning."""
         with self._lock:

@@ -623,12 +623,69 @@ class CloudSyncer:
             conn.close()
         return [self._format_run_row(dict(row)) for row in rows]
 
+    @staticmethod
+    def _snapshot_file_rows(conn: sqlite3.Connection, run_id: int,
+                            library: Optional[str] = None) -> list[dict]:
+        where = []
+        params: list[Any] = [run_id]
+        if library:
+            where.append("f.source_label = ?")
+            params.append(library)
+        sql = (
+            "SELECT f.* FROM files f "
+            "WHERE f.id = ("
+            "  SELECT MAX(f2.id) FROM files f2 "
+            "  JOIN runs r2 ON r2.id = f2.run_id "
+            "  WHERE f2.source_label = f.source_label "
+            "    AND f2.original_path = f.original_path "
+            "    AND r2.id <= ? AND r2.status IN ('success', 'partial')"
+            ")"
+        )
+        if where:
+            sql += " AND " + " AND ".join(where)
+        sql += " ORDER BY f.source_label, f.original_path"
+        return [dict(row) for row in conn.execute(sql, tuple(params)).fetchall()]
+
+    @staticmethod
+    def _snapshot_library_summary(conn: sqlite3.Connection, run_id: int) -> dict[str, dict]:
+        rows = conn.execute(
+            """SELECT s.source_label, COUNT(*) AS files_transferred,
+                      COALESCE(SUM(s.size), 0) AS bytes
+               FROM (
+                   SELECT f.source_label, f.size
+                   FROM files f
+                   WHERE f.id = (
+                       SELECT MAX(f2.id) FROM files f2
+                       JOIN runs r2 ON r2.id = f2.run_id
+                       WHERE f2.source_label = f.source_label
+                         AND f2.original_path = f.original_path
+                         AND r2.id <= ?
+                         AND r2.status IN ('success', 'partial')
+                   )
+               ) s
+               GROUP BY s.source_label
+               ORDER BY s.source_label""",
+            (run_id,),
+        ).fetchall()
+        return {
+            row["source_label"]: {
+                "status": "success",
+                "files_transferred": row["files_transferred"],
+                "files_failed": 0,
+                "size_gb": round((row["bytes"] or 0) / 1073741824, 2),
+            }
+            for row in rows
+        }
+
     def get_run(self, run_id: int, force: bool = False) -> Optional[dict]:
         manifest_path = self._fetch_manifest(force=force)
         conn = sqlite3.connect(str(manifest_path))
         conn.row_factory = sqlite3.Row
+        snapshot_summary: dict[str, dict] = {}
         try:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row:
+                snapshot_summary = self._snapshot_library_summary(conn, run_id)
         finally:
             conn.close()
         if not row:
@@ -645,6 +702,7 @@ class CloudSyncer:
             run["errors"] = json.loads(run.get("errors") or "[]")
         except (TypeError, json.JSONDecodeError):
             run["errors"] = []
+        run["snapshot_summary"] = snapshot_summary
         return self._format_run_row(run)
 
     def get_files(self, run_id: int, library: Optional[str] = None) -> list[dict]:
@@ -664,6 +722,15 @@ class CloudSyncer:
         finally:
             conn.close()
         return [dict(row) for row in rows]
+
+    def get_snapshot_files(self, run_id: int, library: Optional[str] = None) -> list[dict]:
+        manifest_path = self._fetch_manifest(force=False)
+        conn = sqlite3.connect(str(manifest_path))
+        conn.row_factory = sqlite3.Row
+        try:
+            return self._snapshot_file_rows(conn, run_id, library)
+        finally:
+            conn.close()
 
     # ── Direct restore from cloud ─────────────────────────────────────────────
 

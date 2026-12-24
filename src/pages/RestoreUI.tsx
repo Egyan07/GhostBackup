@@ -172,7 +172,10 @@ export default function RestoreUI() {
     }
   };
 
-  const libs = Object.keys(sel?.folder_summary || sel?.library_summary || {});
+  const snapshotSummary =
+    sel?.snapshot_summary || sel?.folder_summary || sel?.library_summary || {};
+  const libs = Object.keys(snapshotSummary);
+  const isIncremental = sel?.full_backup === 0 || sel?.full_backup === false;
   const filteredFiles = fileSearch
     ? files.filter((f) => f.name.toLowerCase().includes(fileSearch.toLowerCase()))
     : files;
@@ -236,6 +239,18 @@ export default function RestoreUI() {
             </span>
           </div>
         )}
+        {sel && isIncremental && (
+          <div className="alert alert-warn mb-12" role="note">
+            <span className="alert-icon" aria-label="Note" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <span>
+              Incremental backup. Restore includes the latest version of every file as of this
+              backup, not only files changed in this run. Files deleted before this backup can also
+              be restored.
+            </span>
+          </div>
+        )}
         <div className="split">
           <div>
             <div className="split-title">Backup date</div>
@@ -269,10 +284,20 @@ export default function RestoreUI() {
                       <span className="semibold text-primary">
                         Run #{r.id} · {r.started_at?.slice(0, 10)}
                       </span>
-                      <StatusPill status={r.status} />
+                      <div className="flex items-center gap-8">
+                        {r.full_backup !== undefined && r.full_backup !== null && (
+                          <span className="text-xs text-tertiary">
+                            {r.full_backup ? "Full" : "Incremental"}
+                          </span>
+                        )}
+                        <StatusPill status={r.status} />
+                      </div>
                     </div>
                     <div className="text-xs text-tertiary mono">
-                      {r.files_transferred} files · {r.bytes_human}
+                      {r.full_backup === 0 || r.full_backup === false
+                        ? `${r.files_transferred} changed`
+                        : `${r.files_transferred} files`}{" "}
+                      · {r.bytes_human}
                     </div>
                   </div>
                 ))}
@@ -311,8 +336,7 @@ export default function RestoreUI() {
                     <Icon name="folder" size={15} className="text-tertiary" />
                     <span className="flex-1 semibold text-primary">{name}</span>
                     <span className="text-xs text-tertiary mono">
-                      {(sel.folder_summary || sel.library_summary)?.[name]?.files_transferred || 0}{" "}
-                      files
+                      {snapshotSummary[name]?.files_transferred || 0} files
                     </span>
                   </div>
                 ))}

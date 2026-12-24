@@ -192,6 +192,19 @@ describe("RestoreUI — run list", () => {
       expect(pills.some((p) => p.textContent === "success")).toBe(true);
     });
   });
+
+  it("labels full and incremental runs and shows no note for a full run", async () => {
+    apiMocks.getRuns.mockResolvedValue([
+      { ...RUN_1, full_backup: 1 },
+      { ...RUN_2, full_backup: 0 },
+    ]);
+    apiMocks.getRun.mockResolvedValue({ ...RUN_1, full_backup: 1 });
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText(/Run #1/)).toBeTruthy());
+    expect(screen.getByText("Full")).toBeTruthy();
+    expect(screen.getByText("Incremental")).toBeTruthy();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
 });
 // ---------------------------------------------------------------------------
 // Library selection
@@ -231,6 +244,38 @@ describe("RestoreUI — library selection", () => {
     apiMocks.getRun.mockResolvedValue({ ...RUN_1, folder_summary: {} });
     render(<RestoreUI />);
     await waitFor(() => expect(screen.getByText("No library data")).toBeTruthy());
+  });
+
+  it("shows the incremental note and all libraries from snapshot_summary", async () => {
+    const incRun = {
+      ...RUN_2,
+      id: 7,
+      full_backup: 0,
+      files_transferred: 1,
+      folder_summary: { Documents: { files_transferred: 1 } },
+      snapshot_summary: {
+        Documents: { files_transferred: 7 },
+        Photos: { files_transferred: 3 },
+      },
+    };
+    apiMocks.getRuns.mockResolvedValue([incRun]);
+    apiMocks.getRun.mockResolvedValue(incRun);
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText(/Run #7/)).toBeTruthy());
+    expect(screen.getByText(/1 changed/)).toBeTruthy();
+    expect(screen.getByText(/7 files/)).toBeTruthy();
+    expect(screen.getByText(/3 files/)).toBeTruthy();
+    expect(screen.getByText("Photos")).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toMatch(/latest version of every file/);
+    expect(screen.getByRole("note").textContent).toMatch(/deleted before this backup/);
+    fireEvent.click(screen.getByText("Photos"));
+    await waitFor(() => expect(apiMocks.getRunFiles).toHaveBeenCalledWith(7, "Photos"));
+    fireEvent.click(screen.getByText("Run Dry-Run Preview"));
+    await waitFor(() => expect(apiMocks.restore).toHaveBeenCalledTimes(1));
+    const payload = apiMocks.restore.mock.calls[0][0];
+    expect(payload.run_id).toBe(7);
+    expect(payload.library).toBe("Photos");
+    expect(payload.mode).toBeUndefined();
   });
 });
 

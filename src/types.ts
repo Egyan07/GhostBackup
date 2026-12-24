@@ -6,12 +6,14 @@ export interface RunSummary {
   started_at: string;
   files_transferred: number;
   files_failed?: number;
+  full_backup?: number | boolean;
   duration_seconds?: number;
   duration_human?: string;
   bytes_human?: string;
   total_size_gb?: number;
   folder_summary?: Record<string, FolderStatus>;
   library_summary?: Record<string, FolderStatus>;
+  snapshot_summary?: Record<string, FolderStatus>;
 }
 
 export interface FolderStatus {

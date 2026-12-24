@@ -39,6 +39,8 @@ def _make_manifest():
     m.get_run.return_value = None
     m.get_logs.return_value = []
     m.get_files.return_value = []
+    m.get_snapshot_files.return_value = []
+    m.get_snapshot_library_summary.return_value = {}
     m.get_config_audit.return_value = []
     m.create_run.return_value = 1
     m.get_latest_successful_run.return_value = None
@@ -114,7 +116,7 @@ def client():
 def _setup_restore_mocks(api_module):
     """Configure mocks so restore endpoint reaches validation logic."""
     api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
-    api_module._manifest.get_files.return_value = [
+    api_module._manifest.get_snapshot_files.return_value = [
         {"name": "f.txt", "backup_path": "/tmp/f.txt", "size": 100}
     ]
 
@@ -262,7 +264,7 @@ class TestOversizedPayloads:
         import api as api_module
         _setup_restore_mocks(api_module)
         # Override get_files to return empty for unrecognised library
-        api_module._manifest.get_files.return_value = []
+        api_module._manifest.get_snapshot_files.return_value = []
         long_lib = "X" * 50_000
         resp = client.post("/restore", json={
             "run_id": 1,

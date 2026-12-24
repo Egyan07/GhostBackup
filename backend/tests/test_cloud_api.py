@@ -95,11 +95,11 @@ def cloud_env(tmp_path, monkeypatch, s3):
         pass
 
 
-def _backup(env) -> int:
+def _backup(env, force_full: bool = True) -> int:
     changed, skipped = env.syncer.scan_source(
-        {"label": "Docs", "path": str(env.source)}, force_full=True
+        {"label": "Docs", "path": str(env.source)}, force_full=force_full
     )
-    run_id = env.manifest.create_run(full_backup=True)
+    run_id = env.manifest.create_run(full_backup=force_full)
     assert run_id is not None
     for file_meta in changed:
         backup_path = env.syncer.copy_file(file_meta, run_id)
@@ -318,6 +318,46 @@ class TestCloudRestoreEndpoints:
         assert "Cloud restore complete" in data["message"]
         assert (dest / "client.txt").read_bytes() == b"client data " * 800
         assert (dest / "nested" / "ledger.csv").read_bytes() == b"row,value\n1,2\n" * 400
+
+    def test_incremental_restore_includes_unchanged_files(self, client, tmp_path):
+        env = client.env
+        run_1 = _backup_and_sync(env)
+        (env.source / "client.txt").write_bytes(b"updated client " * 300)
+        run_2 = _backup(env, force_full=False)
+        assert run_2 > run_1
+        from cloud import CloudSyncer
+        CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+
+        detail = client.get(f"/cloud/runs/{run_2}")
+        assert detail.status_code == 200
+        assert detail.json()["full_backup"] == 0
+        assert detail.json()["snapshot_summary"]["Docs"]["files_transferred"] == 2
+
+        files = client.get(f"/cloud/runs/{run_2}/files")
+        assert files.status_code == 200
+        assert {f["name"] for f in files.json()} == {"client.txt", "ledger.csv"}
+        changed = client.get(f"/cloud/runs/{run_2}/files?mode=changed")
+        assert changed.status_code == 200
+        assert [f["name"] for f in changed.json()] == ["client.txt"]
+
+        dest = tmp_path / "restore-inc"
+        r = client.post("/cloud/restore", json={
+            "run_id": run_2, "destination": str(dest), "dry_run": False,
+        })
+        assert r.status_code == 200
+        assert r.json()["files_count"] == 2
+        assert (dest / "client.txt").read_bytes() == b"updated client " * 300
+        assert (dest / "nested" / "ledger.csv").read_bytes() == b"row,value\n1,2\n" * 400
+
+        changed_dest = tmp_path / "restore-changed"
+        r_changed = client.post("/cloud/restore", json={
+            "run_id": run_2, "destination": str(changed_dest), "dry_run": False,
+            "mode": "changed",
+        })
+        assert r_changed.status_code == 200
+        assert r_changed.json()["files_count"] == 1
+        assert (changed_dest / "client.txt").exists()
+        assert not (changed_dest / "nested" / "ledger.csv").exists()
 
     def test_restore_validates_destination_and_missing_run(self, client, tmp_path):
         run_id = _backup_and_sync(client.env)

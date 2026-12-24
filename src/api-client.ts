@@ -184,10 +184,8 @@ export const api = {
   getRun: (id: number) => request("GET", `/runs/${id}`) as Promise<RunSummary>,
   getRunLogs: (id: number, level?: string) =>
     request("GET", `/runs/${id}/logs`, null, level ? { level } : undefined) as Promise<LogEntry[]>,
-  getRunFiles: (id: number, library?: string) =>
-    request("GET", `/runs/${id}/files`, null, library ? { library } : undefined) as Promise<
-      RunFile[]
-    >,
+  getRunFiles: (id: number, library?: string, mode?: "snapshot" | "changed") =>
+    request("GET", `/runs/${id}/files`, null, { library, mode }) as Promise<RunFile[]>,
 
   // Health report
   healthReportHtml: async (): Promise<string> => {
@@ -219,6 +217,7 @@ export const api = {
     overwrite?: boolean;
     paths?: string[];
     use_original_path?: boolean;
+    mode?: "snapshot" | "changed";
   }) => request("POST", "/restore", body) as Promise<RestoreResult>,
 
   // Config
@@ -258,10 +257,8 @@ export const api = {
   getCloudRuns: (limit?: number) =>
     request("GET", "/cloud/runs", null, limit ? { limit } : undefined) as Promise<RunSummary[]>,
   getCloudRun: (id: number) => request("GET", `/cloud/runs/${id}`) as Promise<RunSummary>,
-  getCloudRunFiles: (id: number, library?: string) =>
-    request("GET", `/cloud/runs/${id}/files`, null, library ? { library } : undefined) as Promise<
-      RunFile[]
-    >,
+  getCloudRunFiles: (id: number, library?: string, mode?: "snapshot" | "changed") =>
+    request("GET", `/cloud/runs/${id}/files`, null, { library, mode }) as Promise<RunFile[]>,
   cloudRestore: (body: {
     run_id: number;
     library?: string | null;
@@ -270,6 +267,7 @@ export const api = {
     overwrite?: boolean;
     paths?: string[];
     use_original_path?: boolean;
+    mode?: "snapshot" | "changed";
   }) => request("POST", "/cloud/restore", body) as Promise<RestoreResult>,
 
   // Ransomware guard and offline drive copy

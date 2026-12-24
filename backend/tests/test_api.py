@@ -38,6 +38,8 @@ def _make_manifest():
     m.get_run.return_value = None
     m.get_logs.return_value = []
     m.get_files.return_value = []
+    m.get_snapshot_files.return_value = []
+    m.get_snapshot_library_summary.return_value = {}
     m.get_config_audit.return_value = []
     m.create_run.return_value = 1
     m.get_latest_successful_run.return_value = None
@@ -261,6 +263,19 @@ class TestRuns:
         assert r.status_code == 200
         assert len(r.json()) == 1
 
+    def test_run_detail_includes_snapshot_summary(self, client):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {
+            "id": 2, "status": "success", "full_backup": 0,
+        }
+        api_module._manifest.get_snapshot_library_summary.return_value = {
+            "Clients": {"files_transferred": 3},
+        }
+        r = client.get("/runs/2")
+        assert r.status_code == 200
+        assert r.json()["snapshot_summary"]["Clients"]["files_transferred"] == 3
+        api_module._manifest.get_snapshot_library_summary.assert_called_once_with(2)
+
 
 # ── /config ────────────────────────────────────────────────────────────────────
 
@@ -326,7 +341,7 @@ class TestRestore:
     def test_dry_run_returns_file_list(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = [
+        api_module._manifest.get_snapshot_files.return_value = [
             {"name": "invoice.xlsx", "size": 2048, "backup_path": "/ssd/invoice.xlsx"}
         ]
         r = client.post("/restore", json={
@@ -369,11 +384,65 @@ class TestRestore:
     def test_restore_no_files_returns_404(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = []
+        api_module._manifest.get_snapshot_files.return_value = []
         assert client.post("/restore", json={
             "run_id": 1, "library": "Empty",
             "destination": "C:\\Restore", "dry_run": True,
         }).status_code == 404
+
+    def test_restore_defaults_to_snapshot_files(self, client):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {"run_id": 2, "status": "success"}
+        api_module._manifest.get_snapshot_files.return_value = [
+            {"name": "old.xlsx", "size": 10, "backup_path": "/ssd/old.xlsx"},
+            {"name": "new.xlsx", "size": 20, "backup_path": "/ssd/new.xlsx"},
+        ]
+        api_module._manifest.get_files.return_value = []
+        r = client.post("/restore", json={
+            "run_id": 2, "library": "Clients",
+            "destination": "C:\\Restore", "dry_run": True,
+        })
+        assert r.status_code == 200
+        assert r.json()["files_to_restore"] == 2
+        api_module._manifest.get_snapshot_files.assert_called_once_with(
+            2, library="Clients", subfolder=None
+        )
+        api_module._manifest.get_files.assert_not_called()
+
+    def test_restore_mode_changed_uses_run_files_only(self, client):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {"run_id": 2, "status": "success"}
+        api_module._manifest.get_snapshot_files.return_value = [
+            {"name": "old.xlsx", "size": 10, "backup_path": "/ssd/old.xlsx"},
+        ]
+        api_module._manifest.get_files.return_value = [
+            {"name": "new.xlsx", "size": 20, "backup_path": "/ssd/new.xlsx"},
+        ]
+        r = client.post("/restore", json={
+            "run_id": 2, "library": "Clients",
+            "destination": "C:\\Restore", "dry_run": True, "mode": "changed",
+        })
+        assert r.status_code == 200
+        data = r.json()
+        assert data["files_to_restore"] == 1
+        assert data["files"][0]["name"] == "new.xlsx"
+        api_module._manifest.get_files.assert_called_once_with(
+            2, library="Clients", subfolder=None
+        )
+        api_module._manifest.get_snapshot_files.assert_not_called()
+
+    def test_run_files_default_to_snapshot_and_accept_changed_mode(self, client):
+        import api as api_module
+        api_module._manifest.get_snapshot_files.return_value = [{"name": "old.xlsx"}]
+        api_module._manifest.get_files.return_value = [{"name": "new.xlsx"}]
+        r = client.get("/runs/2/files?library=Clients")
+        assert r.status_code == 200
+        assert r.json()[0]["name"] == "old.xlsx"
+        api_module._manifest.get_snapshot_files.assert_called_once_with(2, library="Clients")
+        r = client.get("/runs/2/files?library=Clients&mode=changed")
+        assert r.status_code == 200
+        assert r.json()[0]["name"] == "new.xlsx"
+        api_module._manifest.get_files.assert_called_once_with(2, library="Clients")
 
 
 # ── /alerts ────────────────────────────────────────────────────────────────────
@@ -736,7 +805,7 @@ class TestStructuredErrors:
     def test_restore_no_files_returns_error_code(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = []
+        api_module._manifest.get_snapshot_files.return_value = []
         r = client.post("/restore", json={
             "run_id": 1, "library": "Empty",
             "destination": "C:\\Restore", "dry_run": True,
@@ -783,7 +852,7 @@ class TestRestorePathTraversal:
     def test_dotdot_in_destination_blocked(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
+        api_module._manifest.get_snapshot_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         resp = client.post("/restore", json={
             "run_id": 1,
             "library": "Clients",
@@ -795,7 +864,7 @@ class TestRestorePathTraversal:
     def test_null_byte_in_destination_blocked(self, client):
         import api as api_module
         api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
+        api_module._manifest.get_snapshot_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         resp = client.post("/restore", json={
             "run_id": 1,
             "library": "Clients",
@@ -811,7 +880,7 @@ class TestRestoreConcurrency:
         """Second restore while first is running should be rejected."""
         import api as api_module
         api_module._manifest.get_run.return_value = {"id": 1, "status": "success"}
-        api_module._manifest.get_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
+        api_module._manifest.get_snapshot_files.return_value = [{"name": "f.txt", "backup_path": "/tmp/f.txt"}]
         api_module._syncer.restore_files.return_value = {"restored": 1, "failed": 0, "errors": []}
 
         # Simulate active restore
@@ -835,7 +904,7 @@ def test_dry_run_checks_the_folder_path_restore_will_use(client, tmp_path):
     (dest / "2024").mkdir(parents=True)
     (dest / "2024" / "invoice.xlsx").write_bytes(b"x")
     api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
-    api_module._manifest.get_files.return_value = [{
+    api_module._manifest.get_snapshot_files.return_value = [{
         "name": "invoice.xlsx", "size": 10,
         "backup_path": "/ssd/invoice.xlsx",
         "original_path": "/data/Clients/2024/invoice.xlsx",
@@ -855,7 +924,7 @@ def test_dry_run_checks_the_folder_path_restore_will_use(client, tmp_path):
 def test_restore_with_selected_paths_filters_files(client, tmp_path):
     import api as api_module
     api_module._manifest.get_run.return_value = {"run_id": 1, "status": "success"}
-    api_module._manifest.get_files.return_value = [
+    api_module._manifest.get_snapshot_files.return_value = [
         {"name": "one.xlsx", "size": 1, "backup_path": "/ssd/one.xlsx",
          "original_path": "/data/Clients/one.xlsx"},
         {"name": "two.xlsx", "size": 1, "backup_path": "/ssd/two.xlsx",
