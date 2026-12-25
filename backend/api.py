@@ -1149,6 +1149,8 @@ async def run_backup_job(
                 _active_run["libraries"][label] = lib_state
                 manifest.log(run_id, "INFO", f"Scanning {label}: {source['path']}")
                 present_paths: list[str] = []
+                scan_errors: list[dict] = []
+                scan_warnings: list[dict] = []
 
                 try:
                     loop = asyncio.get_running_loop()
@@ -1171,12 +1173,19 @@ async def run_backup_job(
                         break
                     changed_files, skipped = await loop.run_in_executor(
                         executor,
-                        lambda s=source, f=full, pp=present_paths: syncer.scan_source(  # type: ignore[misc]
-                            s, force_full=f, present_paths=pp
+                        lambda s=source, f=full, pp=present_paths, se=scan_errors, sw=scan_warnings: syncer.scan_source(  # type: ignore[misc]
+                            s, force_full=f, present_paths=pp,
+                            scan_errors=se, scan_warnings=sw,
                         ),
                     )
                     with _run_mutex:
                         _active_run["files_skipped"] += skipped
+                    for warning in scan_warnings:
+                        manifest.log(
+                            run_id, "WARN",
+                            f"{label}: {warning.get('file', 'file')} skipped: "
+                            f"{warning.get('error', 'unreadable')}",
+                        )
                     guard_hit = await asyncio.to_thread(
                         evaluate_source_guard, cfg, manifest, source, changed_files
                     )
@@ -1194,9 +1203,23 @@ async def run_backup_job(
                             manifest, reporter, run_id, label, reasons, guard_hit
                         )
                         break
+                    for scan_err in scan_errors:
+                        err_entry = dict(scan_err)
+                        err_entry.setdefault("library", label)
+                        err_entry.setdefault(
+                            "file", Path(str(err_entry.get("original_path", ""))).name or "file"
+                        )
+                        with _run_mutex:
+                            lib_state["files_failed"] += 1
+                            _active_run["files_failed"] += 1
+                            _active_run["errors"].append(err_entry)
+                        manifest.log(
+                            run_id, "ERROR",
+                            f"{err_entry.get('file')}: {err_entry.get('error')}",
+                        )
                     total_files = len(changed_files)
 
-                    if total_files == 0:
+                    if total_files == 0 and not scan_errors:
                         lib_state["status"] = "success"
                         lib_state["pct"]    = 100
                         if (
@@ -1326,6 +1349,9 @@ async def run_backup_job(
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
 
+        if not ransomware_hit and _active_run.get("status") != "cancelling":
+            await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
+
         lib_statuses = [v["status"] for v in _active_run["libraries"].values()]
         if not lib_statuses or all(s == "success" for s in lib_statuses):
             final_status = "success"
@@ -1353,8 +1379,6 @@ async def run_backup_job(
         run_state = {**_active_run, "status": final_status, "finished_at": finish_iso}
         manifest.finalize_run(run_id, run_state)
 
-        if not ransomware_hit:
-            await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
         await _backup_manifest_to_ssd(cfg=cfg, manifest=manifest)
         if not ransomware_hit:
             report_state = {**_active_run, "status": final_status, "finished_at": finish_iso}
@@ -1484,16 +1508,31 @@ async def _retry_locked_files(
                      if s.get("label") == label),
                     str(src.parent),
                 )
+                rel_path = err_entry.get("rel_path")
+                if not rel_path:
+                    try:
+                        rel_path = str(src.relative_to(Path(source_root)))
+                    except ValueError:
+                        rel_path = src.name
                 file_meta = {
                     "source_label":  label,
                     "name":          src.name,
                     "original_path": str(src),
-                    "rel_path":      str(src.relative_to(Path(source_root))),
+                    "rel_path":      str(rel_path),
                     "size":          stat.st_size,
                     "mtime":         stat.st_mtime,
                     "xxhash":        syncer.hash_file(src),
                 }
-            except Exception:
+            except Exception as probe_err:
+                err_entry["retried"] = True
+                err_entry["retry_error"] = str(probe_err)
+                manifest.log(
+                    run_id, "ERROR",
+                    f"Locked file retry failed: {err_entry.get('file', src_path)} — {probe_err}",
+                )
+                logger.warning(
+                    f"Locked file retry failed: {err_entry.get('file', src_path)} — {probe_err}"
+                )
                 continue
 
         try:
@@ -1501,16 +1540,39 @@ async def _retry_locked_files(
                 None, lambda fm=file_meta: syncer.copy_file(fm, run_id)  # type: ignore[misc]
             )
             manifest.record_file(run_id, file_meta, backup_path)
+            size = int(file_meta.get("size", 0) or 0)
+            label = str(file_meta.get("source_label") or err_entry.get("library") or "")
             with _run_mutex:
                 _active_run["files_transferred"] += 1
                 _active_run["files_failed"] = max(_active_run["files_failed"] - 1, 0)
+                _active_run["bytes_transferred"] = _active_run.get("bytes_transferred", 0) + size
+                lib_state = (_active_run.get("libraries") or {}).get(label)
+                if isinstance(lib_state, dict):
+                    lib_state["files_transferred"] = lib_state.get("files_transferred", 0) + 1
+                    lib_state["files_failed"] = max(lib_state.get("files_failed", 0) - 1, 0)
+                    lib_state["bytes"] = lib_state.get("bytes", 0) + size
                 err_entry["retried"] = True
                 err_entry["retry_succeeded"] = True
-            logger.info(f"Locked file retry succeeded: {file_meta.get('name', src_path)}")
+            name = file_meta.get("name", src_path)
+            manifest.log(run_id, "INFO", f"Locked file retry succeeded: {name}")
+            logger.info(f"Locked file retry succeeded: {name}")
         except Exception as retry_err:
             err_entry["retried"] = True
             err_entry["retry_error"] = str(retry_err)
-            logger.warning(f"Locked file retry failed: {file_meta.get('name', src_path)} — {retry_err}")
+            name = file_meta.get("name", src_path)
+            manifest.log(run_id, "ERROR", f"Locked file retry failed: {name} — {retry_err}")
+            logger.warning(f"Locked file retry failed: {name} — {retry_err}")
+
+    with _run_mutex:
+        libraries = _active_run.get("libraries")
+        if isinstance(libraries, dict):
+            for state in libraries.values():
+                if (
+                    isinstance(state, dict)
+                    and state.get("status") in ("partial", "circuit_broken")
+                    and state.get("files_failed", 0) == 0
+                ):
+                    state["status"] = "success"
 
 
 async def _backup_manifest_to_ssd(

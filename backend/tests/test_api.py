@@ -603,6 +603,49 @@ def test_retry_locked_files_uses_stored_file_meta(monkeypatch):
     assert api_module._active_run["errors"][0]["retry_succeeded"] is True
 
 
+def test_retry_locked_file_reconstructs_meta_and_updates_library(tmp_path, monkeypatch):
+    import api as api_module
+    src = tmp_path / "locked.xlsx"
+    src.write_bytes(b"locked data")
+    syncer = MagicMock()
+    syncer.hash_file.return_value = "hash"
+    syncer.copy_file.return_value = "/ssd/locked.xlsx"
+    manifest = MagicMock()
+    cfg = MagicMock()
+    cfg.get_enabled_sources.return_value = [{"label": "Docs", "path": str(tmp_path)}]
+    active_run = {
+        "libraries": {
+            "Docs": {"status": "partial", "files_transferred": 0, "files_failed": 1, "bytes": 0},
+        },
+        "errors": [{
+            "file": "locked.xlsx", "library": "Docs",
+            "original_path": str(src), "rel_path": "locked.xlsx",
+            "error": "File is locked or permission denied — in use",
+        }],
+        "files_transferred": 0,
+        "files_failed": 1,
+        "bytes_transferred": 0,
+    }
+    monkeypatch.setattr(api_module, "_active_run", active_run)
+    monkeypatch.setattr(api_module, "_syncer", syncer)
+    monkeypatch.setattr(api_module, "_manifest", manifest)
+    monkeypatch.setattr(api_module, "_config", cfg)
+
+    import asyncio
+    asyncio.run(api_module._retry_locked_files(7))
+
+    syncer.copy_file.assert_called_once()
+    meta = syncer.copy_file.call_args[0][0]
+    assert meta["source_label"] == "Docs"
+    assert meta["rel_path"] == "locked.xlsx"
+    assert active_run["files_transferred"] == 1
+    assert active_run["files_failed"] == 0
+    assert active_run["errors"][0]["retry_succeeded"] is True
+    assert active_run["libraries"]["Docs"]["status"] == "success"
+    assert active_run["libraries"]["Docs"]["files_failed"] == 0
+    manifest.log.assert_any_call(7, "INFO", "Locked file retry succeeded: locked.xlsx")
+
+
 def test_main_uses_env_port(monkeypatch):
     import runpy
 

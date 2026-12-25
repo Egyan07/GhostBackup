@@ -38,7 +38,10 @@ def _make_manifest(run_id=1):
     return m
 
 
-def _make_syncer(changed_files=None, skipped=0, present_paths=None):
+def _make_syncer(
+    changed_files=None, skipped=0, present_paths=None,
+    errors_fixture=None, warnings_fixture=None,
+):
     s = MagicMock()
     s.check_ssd.return_value = {"status": "ok"}
     changed = changed_files or []
@@ -47,9 +50,16 @@ def _make_syncer(changed_files=None, skipped=0, present_paths=None):
         if isinstance(f, dict) and f.get("original_path")
     ]
 
-    def _scan(_source, force_full=False, present_paths=None):
+    def _scan(
+        _source, force_full=False, present_paths=None,
+        scan_errors=None, scan_warnings=None,
+    ):
         if present_paths is not None:
             present_paths.extend(current_paths)
+        if scan_errors is not None and errors_fixture:
+            scan_errors.extend(dict(e) for e in errors_fixture)
+        if scan_warnings is not None and warnings_fixture:
+            scan_warnings.extend(dict(w) for w in warnings_fixture)
         return (changed, skipped)
 
     s.scan_source.side_effect = _scan
@@ -572,6 +582,111 @@ class TestRunBackupJobBaseline:
             ))
 
         manifest.set_source_baseline.assert_not_called()
+
+    def test_locked_scan_error_counts_failed_and_retries_before_finalize(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        locked = src / "locked.xlsx"
+        locked.write_bytes(b"locked data")
+        errors_fixture = [{
+            "file": "locked.xlsx", "library": "Accounts", "source_label": "Accounts",
+            "original_path": str(locked), "rel_path": "locked.xlsx",
+            "error": "File is locked or permission denied — in use",
+        }]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(
+            changed_files=[], present_paths=[str(locked)],
+            errors_fixture=errors_fixture,
+        )
+        syncer.hash_file.return_value = "hash"
+        syncer.copy_file.return_value = "/fake/ssd/Accounts/locked.xlsx"
+        reporter = _make_reporter()
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()) as retry:
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        retry.assert_awaited_once()
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["status"] == "partial"
+        assert run_state["files_failed"] == 1
+        assert run_state["errors"][0]["file"] == "locked.xlsx"
+        assert any("ERROR" in call.args for call in manifest.log.call_args_list)
+        report_state = reporter.send_run_report.call_args[0][0]
+        assert report_state["status"] == "partial"
+        assert report_state["files_failed"] == 1
+
+    def test_retry_recovery_makes_final_status_success(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        locked = src / "locked.xlsx"
+        locked.write_bytes(b"locked data")
+        errors_fixture = [{
+            "file": "locked.xlsx", "library": "Accounts", "source_label": "Accounts",
+            "original_path": str(locked), "rel_path": "locked.xlsx",
+            "error": "File is locked or permission denied — in use",
+        }]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(
+            changed_files=[], present_paths=[str(locked)],
+            errors_fixture=errors_fixture,
+        )
+        syncer.hash_file.return_value = "hash"
+        syncer.copy_file.return_value = "/fake/ssd/Accounts/locked.xlsx"
+        reporter = _make_reporter()
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        syncer.copy_file.assert_called_once()
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["status"] == "success"
+        assert run_state["files_failed"] == 0
+        assert run_state["files_transferred"] == 1
+        assert run_state["errors"][0]["retry_succeeded"] is True
+        assert reporter.send_run_report.call_args[0][0]["status"] == "success"
+
+    def test_locked_unchanged_file_warning_is_logged_without_failing(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(
+            changed_files=[], present_paths=[],
+            warnings_fixture=[{
+                "file": "open.xlsx", "library": "Accounts",
+                "original_path": str(src / "open.xlsx"),
+                "error": "Locked or unreadable, cached unchanged check skipped — in use",
+            }],
+        )
+        reporter = _make_reporter()
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["status"] == "success"
+        assert run_state["files_failed"] == 0
+        warn_calls = [
+            call for call in manifest.log.call_args_list
+            if call.args[1] == "WARN" and "open.xlsx" in str(call.args[2])
+        ]
+        assert warn_calls
 
 
 class TestRunBackupJobCancellation:

@@ -193,6 +193,49 @@ class TestReporter:
         assert alert["level"] == "warn"
         assert "2" in alert["body"]
 
+    def test_send_run_report_partial_lists_failed_file_details(self):
+        reporter = Reporter(_make_config())
+        asyncio.run(reporter.send_run_report({
+            "status": "partial", "run_id": 5,
+            "files_transferred": 4, "files_failed": 1,
+            "errors": [{"file": "invoice.xlsx", "error": "File is locked or permission denied"}],
+        }))
+        alert = reporter.alerts.get_all()[0]
+        assert alert["level"] == "warn"
+        assert "invoice.xlsx" in alert["body"]
+        assert "locked" in alert["body"].lower()
+
+    def test_send_run_report_failed_lists_unresolved_details_only(self):
+        reporter = Reporter(_make_config())
+        asyncio.run(reporter.send_run_report({
+            "status": "failed", "run_id": 6,
+            "files_transferred": 0,
+            "errors": [
+                {"file": "resolved.xlsx", "error": "locked", "retry_succeeded": True},
+                {"file": "still.xlsx", "error": "locked", "retry_error": "still locked"},
+            ],
+        }))
+        alert = reporter.alerts.get_all()[0]
+        assert alert["level"] == "error"
+        assert "1 error(s)" in alert["body"]
+        assert "still.xlsx" in alert["body"]
+        assert "resolved.xlsx" not in alert["body"]
+
+    def test_send_run_report_success_after_retry_is_complete(self):
+        reporter = Reporter(_make_config())
+        asyncio.run(reporter.send_run_report({
+            "status": "success", "run_id": 7,
+            "files_transferred": 1, "files_failed": 0,
+            "errors": [{
+                "file": "invoice.xlsx", "error": "File is locked",
+                "retry_succeeded": True,
+            }],
+        }))
+        alert = reporter.alerts.get_all()[0]
+        assert alert["level"] == "info"
+        assert "complete" in alert["title"].lower()
+        assert "locked" not in alert["body"].lower()
+
     def test_send_run_report_cancelled_is_not_complete(self):
         reporter = Reporter(_make_config())
         asyncio.run(reporter.send_run_report({

@@ -433,11 +433,16 @@ class LocalSyncer:
         source: dict,
         force_full: bool = False,
         present_paths: Optional[list[str]] = None,
+        scan_errors: Optional[list[dict]] = None,
+        scan_warnings: Optional[list[dict]] = None,
     ) -> tuple[list[dict], int]:
         """Scan one source for changed files.
 
         If present_paths is given, append every current eligible file path to it.
         This includes unchanged files and is used for the ransomware baseline.
+        If scan_errors is given, unreadable changed files are appended there as
+        failure entries. If scan_warnings is given, unreadable unchanged files
+        are appended there as warnings.
         """
         label    = source.get("label") or source.get("name", "?")
         src_path = Path(source["path"])
@@ -469,8 +474,23 @@ class LocalSyncer:
                 continue
             try:
                 stat = entry.stat()
-            except OSError:
+            except FileNotFoundError:
                 skipped += 1
+                continue
+            except (OSError, PermissionError) as e:
+                if present_paths is not None:
+                    present_paths.append(str(original))
+                if scan_errors is not None:
+                    scan_errors.append({
+                        "file": entry.name,
+                        "library": label,
+                        "source_label": label,
+                        "original_path": str(original),
+                        "rel_path": rel,
+                        "error": f"File is locked or permission denied — {e}",
+                    })
+                else:
+                    skipped += 1
                 continue
             size  = stat.st_size
             mtime = stat.st_mtime
@@ -494,6 +514,13 @@ class LocalSyncer:
                     except (OSError, PermissionError) as e:
                         logger.warning(f"Cannot hash {rel}: {e}")
                         skipped += 1
+                        if scan_warnings is not None:
+                            scan_warnings.append({
+                                "file": entry.name,
+                                "library": label,
+                                "original_path": str(original),
+                                "error": f"Locked or unreadable, cached unchanged check skipped — {e}",
+                            })
                         continue
 
                     if cached["xxhash"] == file_hash:
@@ -505,7 +532,17 @@ class LocalSyncer:
                     file_hash = _hash_file(entry, self._config.chunk_size_bytes)
             except (OSError, PermissionError) as e:
                 logger.warning(f"Cannot hash {rel}: {e}")
-                skipped += 1
+                if scan_errors is not None:
+                    scan_errors.append({
+                        "file": entry.name,
+                        "library": label,
+                        "source_label": label,
+                        "original_path": str(original),
+                        "rel_path": rel,
+                        "error": f"File is locked or permission denied — {e}",
+                    })
+                else:
+                    skipped += 1
                 continue
 
             # Content path: skip if hash matches even if mtime drifted

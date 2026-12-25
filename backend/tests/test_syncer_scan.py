@@ -194,6 +194,63 @@ class TestScanSourceExclusions:
         assert skipped == 3
 
 
+class TestScanSourceLockedFiles:
+    def test_locked_changed_file_is_reported_as_error(self, source_dir, monkeypatch):
+        cfg = _make_config()
+        syncer = LocalSyncer(config=cfg, manifest=_make_manifest())
+        _write(source_dir, "locked.xlsx", b"new content")
+
+        def raise_locked(_path, _chunk):
+            raise PermissionError("[WinError 32] The process cannot access the file")
+
+        monkeypatch.setattr("syncer._hash_file", raise_locked)
+        errors: list[dict] = []
+        warnings: list[dict] = []
+        changed, skipped = syncer.scan_source(
+            {"label": "Docs", "path": str(source_dir)},
+            scan_errors=errors,
+            scan_warnings=warnings,
+        )
+        assert changed == []
+        assert skipped == 0
+        assert warnings == []
+        assert len(errors) == 1
+        assert errors[0]["file"] == "locked.xlsx"
+        assert errors[0]["library"] == "Docs"
+        assert errors[0]["rel_path"] == "locked.xlsx"
+        assert "locked" in errors[0]["error"].lower()
+
+    def test_locked_unchanged_file_adds_warning_and_skips(self, source_dir, monkeypatch):
+        cfg = _make_config()
+        manifest = _make_manifest()
+        syncer = LocalSyncer(config=cfg, manifest=manifest)
+        f = _write(source_dir, "stable.xlsx", b"stable")
+        stat = f.stat()
+        manifest.get_file_hash.return_value = {
+            "xxhash": "cached-hash",
+            "mtime": stat.st_mtime,
+            "size": stat.st_size,
+        }
+
+        def raise_locked(_path, _chunk):
+            raise PermissionError("[WinError 32] The process cannot access the file")
+
+        monkeypatch.setattr("syncer._hash_file", raise_locked)
+        errors: list[dict] = []
+        warnings: list[dict] = []
+        changed, skipped = syncer.scan_source(
+            {"label": "Docs", "path": str(source_dir)},
+            scan_errors=errors,
+            scan_warnings=warnings,
+        )
+        assert changed == []
+        assert skipped == 1
+        assert errors == []
+        assert len(warnings) == 1
+        assert warnings[0]["file"] == "stable.xlsx"
+        assert "locked" in warnings[0]["error"].lower()
+
+
 # ── Incremental detection (hash cache) ───────────────────────────────────────
 
 class TestScanSourceIncremental:

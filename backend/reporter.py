@@ -238,6 +238,25 @@ class AlertManager:
         return sum(1 for a in self._alerts if not a.dismissed)
 
 
+def _error_summary(errors: list, limit: int = 3) -> str:
+    """Build a short error list for alerts, excluding recovered retry entries."""
+    unresolved = [
+        e for e in errors
+        if isinstance(e, dict) and not e.get("retry_succeeded")
+    ]
+    if not unresolved:
+        return ""
+    parts = []
+    for e in unresolved[:limit]:
+        name = e.get("file") or e.get("library") or "file"
+        reason = e.get("retry_error") or e.get("error") or "failed"
+        parts.append(f"{name}: {reason}")
+    summary = "; ".join(parts)
+    if len(unresolved) > limit:
+        summary += f"; and {len(unresolved) - limit} more"
+    return summary
+
+
 # ── Reporter ──────────────────────────────────────────────────────────────────
 
 class Reporter:
@@ -282,21 +301,35 @@ class Reporter:
     async def send_run_report(self, run_state: dict) -> None:
         status = run_state.get("status", "unknown")
         run_id = run_state.get("run_id")
+        errors = run_state.get("errors", []) or []
 
         if status == "failed":
-            errors = run_state.get("errors", [])
+            unresolved = [
+                e for e in errors
+                if not (isinstance(e, dict) and e.get("retry_succeeded"))
+            ]
+            count = len(unresolved) or len(errors)
+            body = f"{count} error(s)."
+            detail = _error_summary(errors)
+            if detail:
+                body += f" {detail}."
+            body += " Check Logs for details."
             await self.alert_and_notify(
                 level="error",
                 title=f"Backup failed — Run #{run_id}",
-                body=f"{len(errors)} error(s). Check Logs for details.",
+                body=body,
                 run_id=run_id, send_email=False,
             )
         elif status == "partial":
             failed = run_state.get("files_failed", 0)
+            body = f"{failed} file(s) failed to transfer."
+            detail = _error_summary(errors)
+            if detail:
+                body += f" {detail}."
             await self.alert_and_notify(
                 level="warn",
                 title=f"Backup partial — Run #{run_id}",
-                body=f"{failed} file(s) failed to transfer.",
+                body=body,
                 run_id=run_id, send_email=False,
             )
         elif status == "cancelled":
@@ -480,12 +513,16 @@ class Reporter:
             for lib_name, lib_data in run.get("libraries", {}).items()
         ) or '<tr><td colspan="4" style="padding:12px 14px;color:#555872;text-align:center">No library data</td></tr>'
 
-        err_items = "".join(
-            f'<li style="color:#f87171;margin-bottom:5px;font-size:12px;font-family:monospace">'
-            f'<span style="color:#8b8fa8">{e.get("file","?")}</span> — {e.get("error","?")}'
-            f'</li>'
-            for e in errors[:10]
-        )
+        err_parts = []
+        for e in errors[:10]:
+            detail = e.get("retry_error") or e.get("error", "?")
+            suffix = " (retry succeeded)" if e.get("retry_succeeded") else ""
+            err_parts.append(
+                f'<li style="color:#f87171;margin-bottom:5px;font-size:12px;font-family:monospace">'
+                f'<span style="color:#8b8fa8">{e.get("file","?")}</span> — {detail}{suffix}'
+                f'</li>'
+            )
+        err_items = "".join(err_parts)
         overflow = (
             f'<li style="color:#555872;font-size:11px">…and {len(errors)-10} more</li>'
             if len(errors) > 10 else ""
@@ -564,7 +601,9 @@ class Reporter:
         if errors:
             lines.append("Errors:")
             for e in errors[:10]:
-                lines.append(f"  - {e.get('file','?')}: {e.get('error','?')}")
+                detail = e.get("retry_error") or e.get("error", "?")
+                suffix = " (retry succeeded)" if e.get("retry_succeeded") else ""
+                lines.append(f"  - {e.get('file','?')}: {detail}{suffix}")
         return "\n".join(lines)
 
     # ── SMTP ──────────────────────────────────────────────────────────────────
