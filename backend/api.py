@@ -1778,6 +1778,12 @@ async def update_cloud_settings(
         value = getattr(req, req_field)
         if value is not None:
             updates[cfg_key] = value
+    ignored: list[str] = []
+    if updates:
+        try:
+            cfg.validate_update(updates)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if req.secret_access_key is not None and req.secret_access_key.strip():
         saved = cfg.save_secret(
             "cloud_secret_access_key", req.secret_access_key.strip()
@@ -1788,12 +1794,11 @@ async def update_cloud_settings(
                 "Could not save the cloud secret in Windows Credential Manager. "
                 "Set GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY instead.",
             )
-    ignored: list[str] = []
     if updates:
         try:
             ignored = cfg.update(updates)
         except ValueError as exc:
-            raise HTTPException(400, str(exc))
+            raise HTTPException(400, str(exc)) from exc
     response: dict[str, Any] = {
         "message": "Cloud settings updated",
         "cloud": _cloud_status_payload(cfg, syncer),
@@ -2298,7 +2303,10 @@ async def update_config(req: ConfigUpdateRequest,
                         watcher: FileWatcher = Depends(get_watcher)):
     updates         = req.model_dump(exclude_none=True)
     watcher_enabled = updates.get("watcher_enabled")
-    ignored         = cfg.update(updates)
+    try:
+        ignored = cfg.update(updates)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if "schedule_time" in updates or "timezone" in updates:
         scheduler.reschedule(cfg.schedule_time, cfg.timezone)
     global _syncer
@@ -2319,7 +2327,10 @@ async def update_config(req: ConfigUpdateRequest,
 async def add_site(req: SiteRequest,
                    cfg: ConfigManager = Depends(provide_config),
                    watcher: FileWatcher = Depends(get_watcher)):
-    source = cfg.add_site(req.model_dump(exclude_none=True))
+    try:
+        source = cfg.add_site(req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if watcher:
         watcher.reload_sources()
     return {"message": "Source added", "source": source, "config": cfg.to_dict_safe()}
@@ -2346,8 +2357,10 @@ async def update_site(site_name: str, req: SiteUpdateRequest,
                       watcher: FileWatcher = Depends(get_watcher)):
     try:
         source = cfg.update_site(site_name, req.model_dump(exclude_none=True))
-    except ValueError:
-        raise HTTPException(404, f"Source '{site_name}' not found")
+    except ValueError as exc:
+        if "not found" in str(exc):
+            raise HTTPException(404, f"Source '{site_name}' not found") from exc
+        raise HTTPException(400, str(exc)) from exc
     if watcher:
         watcher.reload_sources()
     return {"message": "Source updated", "source": source}
@@ -2514,7 +2527,10 @@ async def verify_backups(request: Request,
 @app.patch("/settings/smtp")
 async def update_smtp(req: SmtpUpdateRequest,
                       cfg: ConfigManager = Depends(provide_config)):
-    cfg.update_smtp(req.model_dump(exclude_none=True))
+    try:
+        cfg.update_smtp(req.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {"message": "SMTP settings updated"}
 
 

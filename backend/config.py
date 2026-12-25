@@ -9,7 +9,9 @@ are read exclusively from environment variables and never persisted to disk.
 import logging
 import os
 import re
+import shutil
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, List, Optional
 from zoneinfo import available_timezones
@@ -28,6 +30,54 @@ except ImportError:
 
 CONFIG_PATH = Path(os.getenv("GHOSTBACKUP_CONFIG", "config/config.yaml"))
 CANARY_FILENAME = ".ghostbackup-canary"
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _valid_email(value: Any) -> bool:
+    return isinstance(value, str) and len(value) <= 254 and bool(EMAIL_RE.fullmatch(value))
+
+
+def _validate_source(label: Any, path: Any) -> tuple[str, str]:
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("Source requires a label")
+    label = label.strip()
+    if len(label) > 120 or any(ord(ch) < 32 or ord(ch) == 127 for ch in label):
+        raise ValueError("Source label is invalid")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Source requires a path")
+    path = path.strip()
+    if "\x00" in path or path.lower().startswith(("http://", "https://")):
+        raise ValueError("Source path must be a local filesystem path, not a URL")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise ValueError("Source path is invalid")
+    return label, path
+
+
+def _validate_smtp_settings(smtp: dict) -> None:
+    host = smtp.get("host")
+    if (
+        not isinstance(host, str)
+        or not host.strip()
+        or any(ch.isspace() for ch in host)
+        or any(ch in host for ch in "\r\n\x00")
+    ):
+        raise ValueError("SMTP host must be a non-empty hostname without spaces")
+    port = smtp.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError("SMTP port must be an integer between 1 and 65535")
+    if "use_tls" in smtp and not isinstance(smtp["use_tls"], bool):
+        raise ValueError("SMTP use_tls must be true or false")
+    user = smtp.get("user", "")
+    if not isinstance(user, str):
+        raise ValueError("SMTP user must be a string")
+    if user.strip() and not _valid_email(user.strip()):
+        raise ValueError("SMTP user must be a valid email address or empty")
+    recipients = smtp.get("recipients", [])
+    if not isinstance(recipients, list):
+        raise ValueError("SMTP recipients must be a list of email addresses")
+    for item in recipients:
+        if not isinstance(item, str) or not _valid_email(item.strip()):
+            raise ValueError(f"Invalid email address: {str(item)[:60]}")
 
 DEFAULTS: dict = {
     "ssd_path":           "",
@@ -165,13 +215,310 @@ class ConfigManager:
 
     def _load(self) -> None:
         if self._path.exists():
-            with open(self._path, "r", encoding="utf-8") as f:
-                user_cfg = yaml.safe_load(f) or {}
+            try:
+                with open(self._path, "r", encoding="utf-8") as f:
+                    user_cfg = yaml.safe_load(f)
+            except (yaml.YAMLError, UnicodeDecodeError, OSError) as exc:
+                self._recover_broken_config(str(exc))
+                return
+            if user_cfg is None:
+                user_cfg = {}
+            if not isinstance(user_cfg, dict):
+                self._recover_broken_config("config root must be a mapping")
+                return
             _deep_merge(self._data, user_cfg)
+            repaired = self._sanitize_loaded_config()
+            if repaired:
+                try:
+                    backup = self._backup_config_file("repaired")
+                    logger.warning(
+                        f"Config file {self._path} had invalid values for "
+                        f"{', '.join(repaired)} — repaired to defaults. "
+                        f"Old file saved as {backup}."
+                    )
+                except OSError as exc:
+                    logger.warning(
+                        f"Config file {self._path} had invalid values for "
+                        f"{', '.join(repaired)} — repaired in memory; "
+                        f"could not back up old file: {exc}"
+                    )
+                try:
+                    self._save()
+                except OSError as exc:
+                    logger.warning(f"Could not save repaired config to {self._path}: {exc}")
         else:
             logger.warning(f"Config not found at {self._path} — using defaults")
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._save()
+
+    def _backup_config_file(self, suffix: str) -> Path:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        backup = self._path.with_name(f"{self._path.name}.{suffix}-{stamp}")
+        counter = 1
+        while backup.exists():
+            backup = self._path.with_name(f"{self._path.name}.{suffix}-{stamp}-{counter}")
+            counter += 1
+        shutil.copy2(self._path, backup)
+        return backup
+
+    def _recover_broken_config(self, reason: str) -> None:
+        self._data = deepcopy(DEFAULTS)
+        try:
+            backup = self._backup_config_file("broken")
+            logger.warning(
+                f"Config file {self._path} is invalid ({reason}) — using defaults. "
+                f"Old file saved as {backup}."
+            )
+        except OSError as exc:
+            logger.warning(
+                f"Config file {self._path} is invalid ({reason}) — using defaults in memory; "
+                f"could not back up old file: {exc}"
+            )
+            return
+        try:
+            self._save()
+        except OSError as exc:
+            logger.warning(f"Could not write default config to {self._path}: {exc}")
+
+    def _sanitize_loaded_config(self) -> list[str]:
+        """Replace invalid loaded fields so bad config.yaml values cannot crash startup."""
+        repaired: list[str] = []
+
+        def is_int(value: Any) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool)
+
+        def reset(section: str, key: str) -> None:
+            self._data[section][key] = deepcopy(DEFAULTS[section][key])
+            repaired.append(f"{section}.{key}")
+
+        def check(section: str, key: str, valid) -> None:
+            if not valid(self._data[section].get(key)):
+                reset(section, key)
+
+        for key in ("ssd_path", "secondary_ssd_path"):
+            value = self._data.get(key)
+            if not (
+                isinstance(value, str)
+                and "\x00" not in value
+                and not value.lower().startswith(("http://", "https://"))
+            ):
+                self._data[key] = deepcopy(DEFAULTS[key])
+                repaired.append(key)
+
+        for section, defaults in DEFAULTS.items():
+            if isinstance(defaults, dict) and not isinstance(self._data.get(section), dict):
+                self._data[section] = deepcopy(defaults)
+                repaired.append(section)
+
+        check("encryption", "enabled", lambda v: isinstance(v, bool))
+
+        check("schedule", "time", lambda v: isinstance(v, str) and bool(
+            re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v)))
+        check("schedule", "timezone", lambda v: isinstance(v, str) and v in available_timezones())
+        check("schedule", "max_job_minutes", lambda v: is_int(v) and v >= 1)
+        check("schedule", "retry_count", lambda v: is_int(v) and v >= 0)
+        check("schedule", "retry_delay_minutes", lambda v: is_int(v) and v >= 0)
+
+        check("performance", "concurrency", lambda v: is_int(v) and 1 <= v <= 32)
+        check("performance", "max_file_size_gb", lambda v: is_int(v) and 1 <= v <= 100)
+        check("performance", "chunk_size_mb", lambda v: is_int(v) and 1 <= v <= 1024)
+
+        for key in ("verify_checksums", "vss_enabled", "dedup_enabled"):
+            check("backup", key, lambda v: isinstance(v, bool))
+        value = self._data["backup"].get("compression_level")
+        if is_int(value):
+            clamped = max(0, min(22, value))
+            if clamped != value:
+                self._data["backup"]["compression_level"] = clamped
+                repaired.append("backup.compression_level")
+        else:
+            reset("backup", "compression_level")
+        check("backup", "version_count", lambda v: is_int(v) and v >= 1)
+        check("backup", "exclude_patterns", lambda v: isinstance(v, list) and all(
+            isinstance(p, str) for p in v))
+
+        check("retention", "daily_days", lambda v: is_int(v) and v >= 1)
+        check("retention", "all_versions_days", lambda v: is_int(v) and v >= 1)
+        check("retention", "weekly_days", lambda v: is_int(v) and v >= 1)
+        check("retention", "compliance_years", lambda v: is_int(v) and v >= 1)
+        check("retention", "guard_days", lambda v: is_int(v) and v >= 7)
+        check("retention", "immutable_days", lambda v: is_int(v) and v >= 7)
+        check("retention", "auto_prune", lambda v: isinstance(v, bool))
+        retention = self._data["retention"]
+        if retention["all_versions_days"] > retention["daily_days"]:
+            retention["all_versions_days"] = min(
+                DEFAULTS["retention"]["all_versions_days"], retention["daily_days"])
+            repaired.append("retention.all_versions_days")
+        min_weekly = retention["compliance_years"] * 365
+        if retention["weekly_days"] < min_weekly:
+            retention["weekly_days"] = max(
+                DEFAULTS["retention"]["weekly_days"], min_weekly)
+            repaired.append("retention.weekly_days")
+        if retention["daily_days"] > retention["weekly_days"]:
+            retention["daily_days"] = min(
+                DEFAULTS["retention"]["daily_days"], retention["weekly_days"])
+            repaired.append("retention.daily_days")
+
+        smtp = self._data["smtp"]
+        host = smtp.get("host")
+        if (
+            not isinstance(host, str)
+            or not host.strip()
+            or any(ch.isspace() for ch in host)
+            or any(ch in host for ch in "\r\n\x00")
+        ):
+            reset("smtp", "host")
+        check("smtp", "port", lambda v: is_int(v) and 1 <= v <= 65535)
+        check("smtp", "use_tls", lambda v: isinstance(v, bool))
+        check("smtp", "user", lambda v: isinstance(v, str) and (
+            not v.strip() or _valid_email(v.strip())))
+        check("smtp", "recipients", lambda v: isinstance(v, list) and all(
+            isinstance(r, str) and _valid_email(r.strip()) for r in v))
+
+        check("logging", "level", lambda v: isinstance(v, str) and v.upper() in {
+            "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+        check("logging", "retention_days", lambda v: is_int(v) and v >= 1)
+        check("logging", "log_dir", lambda v: isinstance(v, str) and bool(v.strip())
+              and "\x00" not in v)
+
+        for key in ("enabled", "path_style", "allow_http", "sync_after_backup"):
+            check("cloud", key, lambda v: isinstance(v, bool))
+        check("cloud", "endpoint", lambda v: isinstance(v, str) and (
+            not v.strip() or bool(re.match(r"^https?://", v.strip(), re.IGNORECASE))))
+        if (
+            self._data["cloud"]["allow_http"] is not True
+            and str(self._data["cloud"].get("endpoint", "")).strip().lower().startswith("http://")
+        ):
+            reset("cloud", "endpoint")
+        check("cloud", "region", lambda v: isinstance(v, str))
+        check("cloud", "bucket", lambda v: isinstance(v, str) and not any(
+            ch.isspace() or ch in "/\\\x00" for ch in v))
+
+        def valid_prefix(v: Any) -> bool:
+            if not isinstance(v, str):
+                return False
+            raw = v.strip("/")
+            return not raw or (
+                "\\" not in raw and "\x00" not in raw
+                and all(part not in ("", ".", "..") for part in raw.split("/"))
+            )
+
+        check("cloud", "prefix", valid_prefix)
+        check("cloud", "access_key_id", lambda v: isinstance(v, str))
+        value = self._data["cloud"].get("lock_days")
+        if is_int(value):
+            clamped = max(0, min(3650, value))
+            if clamped != value:
+                self._data["cloud"]["lock_days"] = clamped
+                repaired.append("cloud.lock_days")
+        else:
+            reset("cloud", "lock_days")
+
+        for key in (
+            "ransomware_guard", "mass_change_guard", "ransom_extensions", "canary_files"
+        ):
+            check("security", key, lambda v: isinstance(v, bool))
+        for key, low, high in (
+            ("mass_change_percent", 1, 100), ("mass_change_min_files", 1, 100000)
+        ):
+            value = self._data["security"].get(key)
+            if is_int(value):
+                clamped = max(low, min(high, value))
+                if clamped != value:
+                    self._data["security"][key] = clamped
+                    repaired.append(f"security.{key}")
+            else:
+                reset("security", key)
+
+        check("offline", "enabled", lambda v: isinstance(v, bool))
+        check("offline", "auto_eject", lambda v: isinstance(v, bool))
+
+        def valid_offline_path(v: Any) -> bool:
+            if not isinstance(v, str):
+                return False
+            stripped = v.strip()
+            if "\x00" in v or stripped.lower().startswith(("http://", "https://")):
+                return False
+            return not stripped or Path(stripped).is_absolute()
+
+        check("offline", "path", valid_offline_path)
+        if (
+            self._data["offline"]["enabled"] is True
+            and not str(self._data["offline"].get("path", "")).strip()
+        ):
+            self._data["offline"]["enabled"] = False
+            repaired.append("offline.enabled")
+
+        check("console", "enabled", lambda v: isinstance(v, bool))
+        check("console", "allow_http", lambda v: isinstance(v, bool))
+        check("console", "url", lambda v: isinstance(v, str) and (
+            not v.strip() or bool(re.match(r"^https?://", v.strip(), re.IGNORECASE))))
+        if (
+            self._data["console"]["allow_http"] is not True
+            and str(self._data["console"].get("url", "")).strip().lower().startswith("http://")
+        ):
+            reset("console", "url")
+        check("console", "agent_name", lambda v: isinstance(v, str) and len(v.strip()) <= 80)
+        value = self._data["console"].get("interval_seconds")
+        if is_int(value):
+            clamped = max(15, min(3600, value))
+            if clamped != value:
+                self._data["console"]["interval_seconds"] = clamped
+                repaired.append("console.interval_seconds")
+        else:
+            reset("console", "interval_seconds")
+
+        check("watcher", "enabled", lambda v: isinstance(v, bool))
+        check("watcher", "debounce_seconds", lambda v: is_int(v) and v >= 1)
+        check("watcher", "cooldown_seconds", lambda v: is_int(v) and v >= 0)
+
+        value = self._data.get("circuit_breaker_threshold")
+        if not (
+            isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 0.0 <= value <= 1.0
+        ):
+            self._data["circuit_breaker_threshold"] = deepcopy(
+                DEFAULTS["circuit_breaker_threshold"])
+            repaired.append("circuit_breaker_threshold")
+
+        raw_sources = self._data.get("sources")
+        if not isinstance(raw_sources, list):
+            self._data["sources"] = []
+            repaired.append("sources")
+        else:
+            clean_sources = []
+            seen_labels: set[str] = set()
+            changed = False
+            for idx, item in enumerate(raw_sources):
+                if not isinstance(item, dict):
+                    repaired.append(f"sources[{idx}]")
+                    changed = True
+                    continue
+                try:
+                    label, path = _validate_source(
+                        item.get("label") or item.get("name"), item.get("path"))
+                except ValueError:
+                    repaired.append(f"sources[{idx}]")
+                    changed = True
+                    continue
+                if label in seen_labels:
+                    repaired.append(f"sources[{idx}]")
+                    changed = True
+                    continue
+                enabled = item.get("enabled", True)
+                if not isinstance(enabled, bool):
+                    enabled = True
+                    repaired.append(f"sources[{idx}].enabled")
+                    changed = True
+                seen_labels.add(label)
+                clean_item = {**item, "label": label, "path": path, "enabled": enabled}
+                if clean_item != item:
+                    changed = True
+                clean_sources.append(clean_item)
+            if changed:
+                self._data["sources"] = clean_sources
+
+        return repaired
 
     def _save(self) -> None:
         safe = deepcopy(self._data)
@@ -407,19 +754,18 @@ class ConfigManager:
         return [s for s in self._data.get("sources", []) if s.get("enabled", True)]
 
     def add_site(self, source: dict) -> dict:
-        label = source.get("label") or source.get("name", "")
-        path  = source.get("path", "")
-        if not label:
-            raise ValueError("Source requires a label")
-        if not path:
-            raise ValueError("Source requires a path")
+        label, path = _validate_source(
+            source.get("label") or source.get("name"), source.get("path"))
         existing = [s.get("label") or s.get("name") for s in self._data["sources"]]
         if label in existing:
             raise ValueError(f"Source '{label}' already exists")
+        enabled = source.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise ValueError("Source enabled must be true or false")
         created = {
             "label":   label,
             "path":    path,
-            "enabled": source.get("enabled", True),
+            "enabled": enabled,
         }
         self._data["sources"].append(created)
         self._save()
@@ -449,7 +795,9 @@ class ConfigManager:
 
             old = deepcopy(source)
             if "enabled" in updates:
-                source["enabled"] = bool(updates["enabled"])
+                if not isinstance(updates["enabled"], bool):
+                    raise ValueError("Source enabled must be true or false")
+                source["enabled"] = updates["enabled"]
 
             self._save()
             if self._manifest_ref and old != source:
@@ -795,10 +1143,27 @@ class ConfigManager:
         logger.info(f"Config updated: {list(updates.keys())}")
         return ignored
 
+    def validate_update(self, updates: dict) -> None:
+        """Validate a flat config update without applying it."""
+        self._validate_update(updates)
+
     def update_smtp(self, smtp: dict) -> None:
         SMTP_KEYS = {"host", "port", "sender", "recipients", "use_tls", "username", "user"}
         smtp_safe = {k: v for k, v in smtp.items() if k in SMTP_KEYS}
-        _deep_merge(self._data["smtp"], smtp_safe)
+        if isinstance(smtp_safe.get("host"), str):
+            smtp_safe["host"] = smtp_safe["host"].strip()
+        if isinstance(smtp_safe.get("user"), str):
+            smtp_safe["user"] = smtp_safe["user"].strip()
+        if isinstance(smtp_safe.get("recipients"), list):
+            smtp_safe["recipients"] = [
+                r.strip() if isinstance(r, str) else r for r in smtp_safe["recipients"]
+            ]
+        candidate = deepcopy(self._data.get("smtp"))
+        if not isinstance(candidate, dict):
+            candidate = deepcopy(DEFAULTS["smtp"])
+        _deep_merge(candidate, smtp_safe)
+        _validate_smtp_settings(candidate)
+        self._data["smtp"] = candidate
         self._save()
 
     def update_retention(self, retention: dict) -> None:

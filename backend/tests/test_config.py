@@ -20,6 +20,95 @@ def cfg(tmp_path):
     return ConfigManager(config_path=tmp_path / "config.yaml")
 
 
+# ── Config file recovery ──────────────────────────────────────────────────────
+
+def test_malformed_yaml_backs_up_and_recovers_defaults(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("schedule: [unclosed", encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+    assert cfg.schedule_time == "08:00"
+    backups = list(tmp_path.glob("config.yaml.broken-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "schedule: [unclosed"
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["schedule"]["time"] == "08:00"
+
+
+def test_non_mapping_yaml_root_recovers_defaults(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("- not\n- a mapping\n", encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+    assert cfg.timezone == "Europe/London"
+    assert len(list(tmp_path.glob("config.yaml.broken-*"))) == 1
+
+
+def test_invalid_loaded_fields_are_repaired_and_valid_fields_kept(tmp_path):
+    path = tmp_path / "config.yaml"
+    data = {
+        "ssd_path": "/mnt/keep",
+        "schedule": {"time": "25:99", "timezone": "Mars/Phobos"},
+        "performance": {"concurrency": 999, "max_file_size_gb": 50},
+        "retention": {
+            "daily_days": 2, "all_versions_days": 99, "weekly_days": 1,
+            "guard_days": 1, "immutable_days": 0, "auto_prune": False,
+        },
+        "smtp": {
+            "host": " bad host ", "port": 99999,
+            "user": "not-an-email", "recipients": ["bad"],
+        },
+        "cloud": {
+            "enabled": "yes", "endpoint": "http://insecure.example",
+            "allow_http": False, "lock_days": 99999,
+        },
+        "sources": [
+            {"label": "Good", "path": "/data/good", "enabled": True},
+            {"label": "", "path": "/data/bad"},
+            {"label": "Url", "path": "https://example.com"},
+            "not-a-dict",
+            {"label": "Good", "path": "/data/duplicate"},
+        ],
+    }
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+
+    assert cfg.ssd_path == "/mnt/keep"
+    assert cfg.schedule_time == "08:00"
+    assert cfg.timezone == "Europe/London"
+    assert cfg.concurrency == 4
+    assert cfg.max_file_size_bytes == 50 * 1024 ** 3
+    assert cfg.retention_daily_days == 2
+    assert cfg.retention_all_versions_days == 2
+    assert cfg.retention_weekly_days == 2555
+    assert cfg.retention_guard_days == 7
+    assert cfg.immutable_days == 7
+    assert cfg.retention_auto_prune is False
+    assert cfg.smtp_host == "smtp.office365.com"
+    assert cfg.smtp_port == 587
+    assert cfg.smtp_user == ""
+    assert cfg.smtp_recipients == []
+    assert cfg.cloud_enabled is False
+    assert cfg.cloud_endpoint == ""
+    assert cfg.cloud_lock_days == 3650
+    assert cfg.get_enabled_sources() == [
+        {"label": "Good", "path": "/data/good", "enabled": True}
+    ]
+    backups = list(tmp_path.glob("config.yaml.repaired-*"))
+    assert len(backups) == 1
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved["ssd_path"] == "/mnt/keep"
+    assert saved["schedule"]["time"] == "08:00"
+    assert saved["sources"] == [{"label": "Good", "path": "/data/good", "enabled": True}]
+
+
+def test_invalid_section_type_is_reset_to_defaults(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("smtp: bad\nschedule: []\n", encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+    assert cfg.smtp_port == 587
+    assert cfg.schedule_time == "08:00"
+    assert len(list(tmp_path.glob("config.yaml.repaired-*"))) == 1
+
+
 # ── Defaults ──────────────────────────────────────────────────────────────────
 
 def test_creates_default_config_when_file_missing(tmp_path):
@@ -120,6 +209,26 @@ def test_add_site_duplicate_raises(cfg):
 def test_add_site_missing_label_raises(cfg):
     with pytest.raises(ValueError, match="label"):
         cfg.add_site({"path": "/data/accounts"})
+
+
+def test_validate_update_does_not_apply_changes(cfg):
+    with pytest.raises(ValueError, match="concurrency"):
+        cfg.validate_update({"concurrency": 0})
+    assert cfg.concurrency == 4
+
+
+def test_add_site_rejects_invalid_sources(cfg):
+    invalid_sources = [
+        {"label": " ", "path": "/data/a"},
+        {"label": "A", "path": " "},
+        {"label": "A", "path": "https://example.com/share"},
+        {"label": "A", "path": "/data/a\x00b"},
+        {"label": "A", "path": "/data/a", "enabled": "yes"},
+    ]
+    for source in invalid_sources:
+        with pytest.raises(ValueError):
+            cfg.add_site(source)
+    assert cfg.get_enabled_sources() == []
 
 
 def test_add_site_missing_path_raises(cfg):
@@ -338,6 +447,39 @@ def test_deep_merge_does_not_return_value():
 
 
 # ── SMTP ──────────────────────────────────────────────────────────────────────
+
+def test_update_smtp_rejects_invalid_values_without_saving(tmp_path):
+    path = tmp_path / "config.yaml"
+    cfg = ConfigManager(config_path=path)
+    before = cfg.to_dict_safe()["smtp"]
+    invalid_smtp = [
+        {"host": ""},
+        {"host": "bad host"},
+        {"port": 0},
+        {"port": 70000},
+        {"port": True},
+        {"user": "not-an-email"},
+        {"recipients": ["bad"]},
+        {"recipients": "a@b.co"},
+    ]
+    for smtp in invalid_smtp:
+        with pytest.raises(ValueError):
+            cfg.update_smtp(smtp)
+        assert cfg.to_dict_safe()["smtp"] == before
+        reloaded = ConfigManager(config_path=path)
+        assert reloaded.to_dict_safe()["smtp"] == before
+
+
+def test_update_smtp_allows_empty_user_and_recipients(cfg):
+    cfg.update_smtp({
+        "host": "smtp.example.com", "port": 2525,
+        "user": "", "recipients": [],
+    })
+    assert cfg.smtp_host == "smtp.example.com"
+    assert cfg.smtp_port == 2525
+    assert cfg.smtp_user == ""
+    assert cfg.smtp_recipients == []
+
 
 def test_update_smtp_does_not_persist_password(cfg):
     cfg.update_smtp({

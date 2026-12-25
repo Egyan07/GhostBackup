@@ -117,6 +117,33 @@ def client():
             yield c
 
 
+@pytest.fixture()
+def real_config_client(tmp_path):
+    """TestClient with a real ConfigManager and mocked heavy services."""
+    from config import ConfigManager
+    real_cfg = ConfigManager(config_path=tmp_path / "config.yaml")
+    mock_mani = _make_manifest()
+    mock_rep = _make_reporter()
+    mock_sync = _make_syncer()
+    mock_sched = _make_scheduler()
+    mock_watch = _make_watcher()
+    with (
+        patch("api.ConfigManager", return_value=real_cfg),
+        patch("api.ManifestDB", return_value=mock_mani),
+        patch("api.Reporter", return_value=mock_rep),
+        patch("api.LocalSyncer", return_value=mock_sync),
+        patch("api.BackupScheduler", return_value=mock_sched),
+        patch("api.FileWatcher", return_value=mock_watch),
+        patch("api.get_ssd_status", return_value={"status": "ok"}),
+    ):
+        import api as api_module
+        api_module._limiter.reset()
+        with TestClient(api_module.app, raise_server_exceptions=True) as c:
+            c._api = api_module
+            c._cfg = real_cfg
+            yield c
+
+
 # ── /health ────────────────────────────────────────────────────────────────────
 
 class TestHealth:
@@ -335,6 +362,95 @@ class TestConfig:
         import api as api_module
         api_module._config.remove_site.return_value = False
         assert client.delete("/config/sites/Missing").status_code == 404
+
+
+class TestConfigValidation:
+    @pytest.mark.parametrize("payload", [
+        {"schedule_time": "25:00"},
+        {"timezone": "Mars/Phobos"},
+        {"concurrency": 0},
+        {"max_file_size_gb": 101},
+        {"compression_level": 23},
+        {"ssd_path": "https://example.com/ssd"},
+    ])
+    def test_invalid_config_values_return_400_without_changes(self, real_config_client, payload):
+        c = real_config_client
+        before = c._cfg.to_dict_safe()
+        r = c.patch("/config", json=payload)
+        assert r.status_code == 400
+        assert r.json().get("detail")
+        assert c._cfg.to_dict_safe() == before
+        c._api._scheduler.reschedule.assert_not_called()
+        c._api._watcher.reload_sources.assert_not_called()
+
+    def test_mixed_valid_and_invalid_config_update_is_atomic(self, real_config_client):
+        c = real_config_client
+        r = c.patch("/config", json={"concurrency": 8, "timezone": "Mars/Phobos"})
+        assert r.status_code == 400
+        assert c._cfg.concurrency == 4
+        assert c._cfg.timezone == "Europe/London"
+        c._api._scheduler.reschedule.assert_not_called()
+
+    def test_duplicate_site_returns_400_without_side_effects(self, real_config_client):
+        c = real_config_client
+        first = c.post("/config/sites", json={
+            "label": "Docs", "path": "/data/docs", "enabled": True,
+        })
+        assert first.status_code == 200
+        c._api._watcher.reload_sources.reset_mock()
+        r = c.post("/config/sites", json={
+            "label": "Docs", "path": "/data/other", "enabled": True,
+        })
+        assert r.status_code == 400
+        assert "already exists" in r.json()["detail"]
+        assert len(c._cfg.get_enabled_sources()) == 1
+        c._api._watcher.reload_sources.assert_not_called()
+
+    @pytest.mark.parametrize("payload", [
+        {"label": " ", "path": "/data/docs", "enabled": True},
+        {"label": "Docs", "path": "   ", "enabled": True},
+        {"label": "Docs", "path": "https://example.com/share", "enabled": True},
+    ])
+    def test_invalid_site_returns_400_without_side_effects(self, real_config_client, payload):
+        c = real_config_client
+        r = c.post("/config/sites", json=payload)
+        assert r.status_code == 400
+        assert r.json().get("detail")
+        assert c._cfg.get_enabled_sources() == []
+        c._api._watcher.reload_sources.assert_not_called()
+
+    @pytest.mark.parametrize("payload", [
+        {"host": "smtp.example.com", "port": 70000, "user": "a@b.co", "recipients": ["ops@b.co"]},
+        {"host": "", "port": 587, "user": "a@b.co", "recipients": ["ops@b.co"]},
+        {"host": "smtp.example.com", "port": 587, "user": "bad", "recipients": []},
+        {"host": "smtp.example.com", "port": 587, "user": "", "recipients": ["bad"]},
+    ])
+    def test_invalid_smtp_returns_400_and_keeps_old_values(self, real_config_client, payload):
+        c = real_config_client
+        before = c._cfg.to_dict_safe()["smtp"]
+        r = c.patch("/settings/smtp", json=payload)
+        assert r.status_code == 400
+        assert c._cfg.to_dict_safe()["smtp"] == before
+
+    def test_valid_smtp_with_empty_user_and_recipients_is_saved(self, real_config_client):
+        c = real_config_client
+        r = c.patch("/settings/smtp", json={
+            "host": "smtp.example.com", "port": 2525, "user": "", "recipients": [],
+        })
+        assert r.status_code == 200
+        assert c._cfg.smtp_host == "smtp.example.com"
+        assert c._cfg.smtp_port == 2525
+
+    def test_update_cloud_invalid_config_does_not_save_secret(self, client):
+        import api as api_module
+        cfg = api_module._config
+        cfg.validate_update.side_effect = ValueError("cloud_bucket contains invalid characters")
+        r = client.patch("/settings/cloud", json={
+            "bucket": "bad/bucket", "secret_access_key": "should-not-save",
+        })
+        assert r.status_code == 400
+        cfg.save_secret.assert_not_called()
+        cfg.update.assert_not_called()
 
 
 class TestRestore:
