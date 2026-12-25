@@ -64,6 +64,11 @@ function formatBytes(value: number | null | undefined): string {
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
 }
 
+function encryptionLabel(value: boolean | null | undefined): string {
+  if (value === null || value === undefined) return "Unknown";
+  return value ? "Active" : "Inactive";
+}
+
 function formatDuration(seconds: number): string {
   if (!seconds) return "0s";
   if (seconds < 60) return `${seconds}s`;
@@ -645,7 +650,7 @@ function AgentsPage({
             </div>
             <div>
               <span className="gb-muted gb-small">Encryption</span>
-              <span>{agent.encryption_enabled ? "Active" : "Inactive"}</span>
+              <span>{encryptionLabel(agent.encryption_enabled)}</span>
             </div>
             <div>
               <span className="gb-muted gb-small">Backups</span>
@@ -768,7 +773,7 @@ function AgentsPage({
                   </td>
                   <td>{formatDate(agent.last_seen_at)}</td>
                   <td>{agent.app_version || "Unknown"}</td>
-                  <td>{agent.encryption_enabled ? "Active" : "Inactive"}</td>
+                  <td>{encryptionLabel(agent.encryption_enabled)}</td>
                   <td>{agent.alert_count}</td>
                 </tr>
               ))}

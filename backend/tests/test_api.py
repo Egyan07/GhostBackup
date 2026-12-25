@@ -1271,6 +1271,56 @@ class TestConsoleEndpoints:
             assert "offline" in failed.json()["detail"]
 
 
+def test_startup_spot_check_reports_file_counts_not_copy_counts():
+    import asyncio
+    import api as api_module
+
+    manifest = MagicMock()
+    manifest.get_latest_successful_run.return_value = {"id": 1}
+    manifest.get_files.return_value = [{"name": f"f{i}.txt"} for i in range(5)]
+    syncer = MagicMock()
+    syncer.verify_files.return_value = {
+        "verified": 10, "failed": 0, "missing": 0,
+        "files_verified": 5, "files_failed": 0, "files_missing": 0, "errors": [],
+    }
+    reporter = MagicMock()
+    reporter.alert_and_notify = AsyncMock()
+
+    with patch.object(api_module.logger, "info") as log_info:
+        asyncio.run(api_module._startup_spot_check(syncer, manifest, reporter))
+        assert any("5/5 files OK" in str(call.args[0]) for call in log_info.call_args_list)
+    assert syncer.verify_files.call_args.kwargs == {"count_files": True}
+    reporter.alert_and_notify.assert_not_awaited()
+
+
+def test_startup_spot_check_failure_body_counts_files():
+    import asyncio
+    import api as api_module
+
+    manifest = MagicMock()
+    manifest.get_latest_successful_run.return_value = {"id": 1}
+    manifest.get_files.return_value = [{"name": f"f{i}.txt"} for i in range(5)]
+    syncer = MagicMock()
+    syncer.verify_files.return_value = {
+        "verified": 8, "failed": 2, "missing": 0,
+        "files_verified": 4, "files_failed": 1, "files_missing": 0,
+        "errors": [
+            {"file": "f0.txt", "error": "bad primary"},
+            {"file": "f0.txt", "error": "bad mirror"},
+        ],
+    }
+    reporter = MagicMock()
+    reporter.alert_and_notify = AsyncMock()
+
+    asyncio.run(api_module._startup_spot_check(syncer, manifest, reporter))
+    call = reporter.alert_and_notify.await_args
+    assert call is not None
+    body = call.kwargs["body"]
+    assert "Spot-checked 5 files" in body
+    assert "1 corrupt" in body
+    assert "0 missing" in body
+
+
 def api_console_error(message):
     import api as api_module
     return api_module.console_agent.ConsoleAgentError(message)

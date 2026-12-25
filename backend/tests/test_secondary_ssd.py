@@ -249,7 +249,30 @@ def test_verify_files_checks_the_mirror_too(tmp_path):
         "secondary_path": str(tmp_path / "gone.xlsx"),
         "xxhash":         digest,
         "name":           "primary.xlsx",
-    }])
+    }], count_files=True)
 
     assert result["verified"] == 1
     assert result["missing"] == 1
+    assert result["files_verified"] == 0
+    assert result["files_missing"] == 1
+
+
+def test_verify_files_reports_file_counts_separate_from_copies(tmp_path):
+    primary = tmp_path / "primary.xlsx"
+    primary.write_bytes(b"data")
+    mirror = tmp_path / "mirror.xlsx"
+    mirror.write_bytes(b"data")
+    digest = _hash_file(primary, 65536)
+
+    syncer = LocalSyncer(config=_cfg(tmp_path / "p", tmp_path / "m"), manifest=MagicMock())
+    result = syncer.verify_files([{
+        "backup_path":    str(primary),
+        "secondary_path": str(mirror),
+        "xxhash":         digest,
+        "name":           "primary.xlsx",
+    }], count_files=True)
+
+    assert result["verified"] == 2
+    assert result["files_verified"] == 1
+    assert result["files_failed"] == 0
+    assert result["files_missing"] == 0

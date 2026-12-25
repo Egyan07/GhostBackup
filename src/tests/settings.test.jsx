@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   runPrune: vi.fn(),
   resetConfig: vi.fn(),
   generateEncryptionKey: vi.fn(),
+  watcherStatus: vi.fn(),
 }));
 
 vi.mock("../api-client", () => ({
@@ -22,7 +23,7 @@ vi.mock("../api-client", () => ({
     resetConfig: apiMocks.resetConfig,
     generateEncryptionKey: apiMocks.generateEncryptionKey,
     ssdStatus: vi.fn().mockResolvedValue({ status: "ok" }),
-    watcherStatus: vi.fn().mockResolvedValue({ running: false }),
+    watcherStatus: apiMocks.watcherStatus,
     watcherStart: vi.fn().mockResolvedValue({ running: true }),
     watcherStop: vi.fn().mockResolvedValue({ running: false }),
     updateRetention: vi.fn().mockResolvedValue({}),
@@ -55,6 +56,7 @@ const BASE_CFG = {
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.getConfig.mockResolvedValue(BASE_CFG);
+  apiMocks.watcherStatus.mockResolvedValue({ running: false, sources: [] });
 });
 
 describe("Settings — encryption panel", () => {
@@ -114,9 +116,11 @@ describe("Settings — current encryption key", () => {
     try {
       render(<Settings />);
       expect(await screen.findByText(/Key file:/)).toBeTruthy();
-      expect(
-        screen.getByText("C:\\Users\\test\\AppData\\Roaming\\ghostbackup\\.env.local")
-      ).toBeTruthy();
+      const keyPath = screen.getByText(
+        "C:\\Users\\test\\AppData\\Roaming\\ghostbackup\\.env.local"
+      );
+      expect(keyPath.style.wordBreak).toBe("break-all");
+      expect(screen.getByText(/Key file:/).style.whiteSpace).toBe("nowrap");
       fireEvent.click(screen.getByText("Copy Key"));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith("current-key-xyz"));
       fireEvent.click(screen.getByText("Show Key"));
@@ -124,6 +128,24 @@ describe("Settings — current encryption key", () => {
     } finally {
       delete window.ghostbackup;
     }
+  });
+});
+
+describe("Settings — watcher stopped state", () => {
+  it("explains the watcher is stopped when source folders exist", async () => {
+    apiMocks.getConfig.mockResolvedValue({
+      ...BASE_CFG,
+      sources: [{ label: "Docs", path: "/data/docs", enabled: true }],
+    });
+    render(<Settings />);
+    expect(await screen.findByText(/Watcher is stopped/)).toBeTruthy();
+    expect(screen.queryByText(/No sources are being watched/)).toBeNull();
+  });
+
+  it("shows the add-sources message when no source folders exist", async () => {
+    apiMocks.getConfig.mockResolvedValue({ ...BASE_CFG, sources: [] });
+    render(<Settings />);
+    expect(await screen.findByText(/No sources are being watched/)).toBeTruthy();
   });
 });
 

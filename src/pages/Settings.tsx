@@ -420,6 +420,16 @@ export default function Settings() {
               </div>
             ))}
           </div>
+        ) : !watcherStatus?.running && (cfg?.sources?.length ?? 0) > 0 ? (
+          <div className="alert alert-info">
+            <span className="alert-icon" aria-label="Info" role="img">
+              <Icon name="alert" size={15} />
+            </span>
+            <span>
+              Watcher is stopped. Your source folders are not being watched. Click{" "}
+              <strong>Start Watcher</strong> to watch them.
+            </span>
+          </div>
         ) : (
           <div className="alert alert-info">
             <span className="alert-icon" aria-label="Info" role="img">
@@ -1087,9 +1097,16 @@ export default function Settings() {
           device. If you lose it, your backups cannot be opened.
         </div>
         {currentKey && (
-          <div className="text-sm text-secondary mb-16" style={{ wordBreak: "break-all" }}>
-            Key file:{" "}
-            <code style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+          <div className="text-sm text-secondary mb-16">
+            <span style={{ whiteSpace: "nowrap" }}>Key file: </span>
+            <code
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 12,
+                wordBreak: "break-all",
+                overflowWrap: "anywhere",
+              }}
+            >
               {currentKey.envFile}
             </code>
           </div>

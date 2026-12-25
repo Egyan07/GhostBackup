@@ -1028,20 +1028,26 @@ class LocalSyncer:
             "errors":   errors[:50],
         }
 
-    def verify_files(self, file_records: list[dict]) -> dict:
+    def verify_files(self, file_records: list[dict], *, count_files: bool = False) -> dict:
         """
         Verify a specific list of file records against the SSD.
         Used for startup spot-checks and targeted verification.
-        Returns {verified, failed, missing, errors}.
+        Returns {verified, failed, missing, errors}. With count_files=True it
+        also adds per-file counts files_verified, files_failed, files_missing.
         """
         verified = 0
         failed   = 0
         missing  = 0
+        files_verified = 0
+        files_failed   = 0
+        files_missing  = 0
         errors   = []
         chunk    = self._config.chunk_size_bytes
 
         for row in file_records:
             per_file_errors: list[dict] = []
+            row_failed  = False
+            row_missing = False
             xh   = row.get("xxhash", "")
             name = row.get("name", "")
 
@@ -1058,15 +1064,32 @@ class LocalSyncer:
                     verified += 1
                 elif status == "missing":
                     missing += 1
+                    row_missing = True
                     per_file_errors.append({
                         "file": name, "error": err or "Backup file missing from SSD",
                     })
                 else:
                     failed += 1
+                    row_failed = True
                     per_file_errors.append({"file": name, "error": err or "Verification failed"})
+            if row_failed:
+                files_failed += 1
+            elif row_missing:
+                files_missing += 1
+            else:
+                files_verified += 1
             errors.extend(per_file_errors)
 
-        return {"verified": verified, "failed": failed, "missing": missing, "errors": errors}
+        result = {
+            "verified": verified, "failed": failed, "missing": missing, "errors": errors,
+        }
+        if count_files:
+            result.update({
+                "files_verified": files_verified,
+                "files_failed": files_failed,
+                "files_missing": files_missing,
+            })
+        return result
 
     def _verify_copy(
         self, path: Path, expected_hash: str, chunk: int

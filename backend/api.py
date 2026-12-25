@@ -228,22 +228,27 @@ async def _startup_spot_check(syncer: LocalSyncer, manifest: ManifestDB,
         sample = random.sample(all_files, sample_size)
 
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(None, lambda: syncer.verify_files(sample))
+        result = await loop.run_in_executor(
+            None, lambda: syncer.verify_files(sample, count_files=True)
+        )
+        files_verified = result.get("files_verified", result["verified"])
+        files_failed = result.get("files_failed", result["failed"])
+        files_missing = result.get("files_missing", result["missing"])
 
-        if result["failed"] or result["missing"]:
+        if files_failed or files_missing:
             await reporter.alert_and_notify(
                 level="critical",
                 title="Startup integrity check FAILED",
                 body=(
                     f"Spot-checked {sample_size} files from last backup: "
-                    f"{result['failed']} corrupt, {result['missing']} missing. "
+                    f"{files_failed} corrupt, {files_missing} missing. "
                     f"Run a full Verify Integrity check immediately."
                 ),
                 send_email=True,
             )
             logger.error(f"Startup spot-check FAILED: {result}")
         else:
-            logger.info(f"Startup spot-check: {result['verified']}/{sample_size} files OK")
+            logger.info(f"Startup spot-check: {files_verified}/{sample_size} files OK")
     except Exception as e:
         logger.warning(f"Startup spot-check error: {e}")
 
@@ -1676,12 +1681,15 @@ async def health_deep(request: Request,
                 sample = random.sample(all_files, min(5, len(all_files)))
                 loop = asyncio.get_running_loop()
                 result = await loop.run_in_executor(
-                    None, lambda: syncer.verify_files(sample)
+                    None, lambda: syncer.verify_files(sample, count_files=True)
                 )
+                files_verified = result.get("files_verified", result["verified"])
+                files_failed = result.get("files_failed", result["failed"])
+                files_missing = result.get("files_missing", result["missing"])
                 spot = {
-                    "checked": result["verified"] + result["failed"] + result["missing"],
-                    "passed": result["verified"],
-                    "failed": result["failed"] + result["missing"],
+                    "checked": files_verified + files_failed + files_missing,
+                    "passed": files_verified,
+                    "failed": files_failed + files_missing,
                 }
     except Exception as e:
         logger.warning(f"Deep health spot-check error: {e}")

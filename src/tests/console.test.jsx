@@ -276,6 +276,35 @@ describe("console roles and agent views", () => {
     expect(screen.getByText("Healthy")).toBeTruthy();
   });
 
+  it("shows Unknown encryption for a new agent in the list and detail", async () => {
+    const newAgent = {
+      ...AGENT,
+      last_seen_at: null,
+      encryption_enabled: null,
+      online: false,
+      health: "offline",
+    };
+    apiMocks.overview.mockResolvedValue({
+      ...OVERVIEW,
+      agents: [newAgent],
+      counts: { ...OVERVIEW.counts, online: 0, healthy: 0 },
+    });
+    apiMocks.agents.mockResolvedValue([newAgent]);
+    apiMocks.agent.mockResolvedValue({ agent: newAgent, runs: [], alerts: [] });
+    await bootAs("viewer", PERMS_VIEWER);
+    const nav = screen.getByRole("navigation", { name: "Console sections" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Agents" }));
+    await screen.findByRole("heading", { name: "Agents", level: 1 });
+    const name = await screen.findByText("Front Desk PC");
+    const row = name.closest("tr");
+    expect(row).toBeTruthy();
+    expect(within(row).getByText("Unknown")).toBeTruthy();
+    fireEvent.click(name);
+    await screen.findByText(/version 3\.4\.3/);
+    const encLabel = screen.getByText("Encryption");
+    expect(encLabel.closest("div")?.textContent).toContain("Unknown");
+  });
+
   it("lets an operator dismiss one alert and all alerts", async () => {
     await bootAs("operator", PERMS_OPERATOR);
     await screen.findByText("Backup drive is low on space");
