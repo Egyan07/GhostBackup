@@ -14,7 +14,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from utils import fmt_bytes as _fmt_bytes, fmt_duration as _fmt_duration
 
@@ -1305,7 +1305,7 @@ class ManifestDB:
         """Return the saved baseline for a source, or fall back to accepted history."""
         stored = self.get_source_baseline(source_label)
         if stored is not None:
-            return stored["paths"]
+            return [str(p) for p in stored["paths"]]
         with self._lock:
             rows = self._conn.execute(
                 """SELECT DISTINCT f.original_path FROM files f
