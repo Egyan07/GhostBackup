@@ -1026,7 +1026,7 @@ class ManifestDB:
         with self._lock:
             rows = self._conn.execute(
                 """SELECT id, started_at, finished_at, status, full_backup,
-                          files_transferred, files_failed, bytes_transferred,
+                          files_transferred, files_failed, files_skipped, bytes_transferred,
                           duration_seconds, pruned
                    FROM runs
                    ORDER BY started_at DESC, id DESC

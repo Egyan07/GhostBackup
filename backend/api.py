@@ -2226,15 +2226,6 @@ async def get_runs(limit: int = Query(default=30, ge=1, le=1000), offset: int = 
     return manifest.get_runs(limit=limit, offset=offset)
 
 
-@app.get("/runs/{run_id}")
-async def get_run(run_id: int, manifest: ManifestDB = Depends(get_manifest)):
-    run = manifest.get_run(run_id)
-    if not run:
-        raise HTTPException(404, f"Run #{run_id} not found")
-    run["snapshot_summary"] = manifest.get_snapshot_library_summary(run_id)
-    return run
-
-
 @app.get("/runs/export")
 async def export_runs_csv(limit: int = Query(default=1000, ge=1, le=10000),
                           manifest: ManifestDB = Depends(get_manifest)):
@@ -2244,13 +2235,30 @@ async def export_runs_csv(limit: int = Query(default=1000, ge=1, le=10000),
               "files_failed", "files_skipped", "bytes_transferred", "duration_seconds"]
     writer = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
     writer.writeheader()
+
+    def csv_safe(value):
+        if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+            return "'" + value
+        return value
+
     for r in runs:
-        writer.writerow({k: r.get(k, "") for k in fields})
+        row = {k: r.get(k, "") for k in fields}
+        row["run_id"] = r.get("run_id", r.get("id", ""))
+        writer.writerow({k: csv_safe(v) for k, v in row.items()})
     return Response(
         content=buf.getvalue(),
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=ghostbackup_runs.csv"},
     )
+
+
+@app.get("/runs/{run_id}")
+async def get_run(run_id: int, manifest: ManifestDB = Depends(get_manifest)):
+    run = manifest.get_run(run_id)
+    if not run:
+        raise HTTPException(404, f"Run #{run_id} not found")
+    run["snapshot_summary"] = manifest.get_snapshot_library_summary(run_id)
+    return run
 
 
 @app.get("/reports/health")

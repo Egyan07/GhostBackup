@@ -25,6 +25,7 @@ export default function LogsViewer() {
   const [error, setError] = useState<Error | null>(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportMsg, setReportMsg] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -69,6 +70,18 @@ export default function LogsViewer() {
     a.download = `run_${sel?.id}_logs.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const exportRuns = async () => {
+    setExportBusy(true);
+    setError(null);
+    try {
+      await api.exportRunsCsv();
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setExportBusy(false);
+    }
   };
 
   const downloadReport = async () => {
@@ -206,14 +219,24 @@ export default function LogsViewer() {
       <aside className="card run-index">
         <div className="card-head">
           <div className="card-title">Run History</div>
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={downloadReport}
-            disabled={reportBusy}
-          >
-            <Icon name="download" size={12} />
-            {reportBusy ? "Preparing…" : "PDF Report"}
-          </button>
+          <div className="flex gap-8">
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={exportRuns}
+              disabled={loading || runs.length === 0 || exportBusy}
+            >
+              <Icon name="download" size={12} />
+              {exportBusy ? "Exporting…" : "Export CSV"}
+            </button>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={downloadReport}
+              disabled={reportBusy}
+            >
+              <Icon name="download" size={12} />
+              {reportBusy ? "Preparing…" : "PDF Report"}
+            </button>
+          </div>
         </div>
         {reportMsg && (
           <div className="text-xs text-green" style={{ padding: "0 14px 10px" }}>

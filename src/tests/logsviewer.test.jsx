@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   getRuns: vi.fn(),
   getRun: vi.fn(),
   getRunLogs: vi.fn(),
+  exportRunsCsv: vi.fn(),
   healthReportHtml: vi.fn(),
 }));
 
@@ -25,6 +26,7 @@ vi.mock("../api-client", () => ({
     getRuns: apiMocks.getRuns,
     getRun: apiMocks.getRun,
     getRunLogs: apiMocks.getRunLogs,
+    exportRunsCsv: apiMocks.exportRunsCsv,
     healthReportHtml: apiMocks.healthReportHtml,
   },
 }));
@@ -96,6 +98,7 @@ beforeEach(() => {
   apiMocks.getRuns.mockResolvedValue([RUN_1, RUN_2]);
   apiMocks.getRun.mockResolvedValue(RUN_1_DETAIL);
   apiMocks.getRunLogs.mockResolvedValue(LOGS);
+  apiMocks.exportRunsCsv.mockResolvedValue(undefined);
   apiMocks.healthReportHtml.mockResolvedValue("<html>report</html>");
 });
 
@@ -427,6 +430,30 @@ describe("LogsViewer — export", () => {
   it("renders Export button", async () => {
     render(<LogsViewer />);
     await waitFor(() => expect(screen.getByText("Export")).toBeTruthy());
+  });
+
+  it("renders and calls Export CSV for runs", async () => {
+    render(<LogsViewer />);
+    const btn = await screen.findByText("Export CSV");
+    await waitFor(() => expect(btn.closest("button")?.disabled).toBe(false));
+    fireEvent.click(btn);
+    await waitFor(() => expect(apiMocks.exportRunsCsv).toHaveBeenCalledTimes(1));
+  });
+
+  it("disables Export CSV when there are no runs", async () => {
+    apiMocks.getRuns.mockResolvedValue([]);
+    render(<LogsViewer />);
+    const btn = await screen.findByText("Export CSV");
+    await waitFor(() => expect(btn.closest("button")?.disabled).toBe(true));
+  });
+
+  it("shows the error banner when Export CSV fails", async () => {
+    apiMocks.exportRunsCsv.mockRejectedValue(new Error("Export failed"));
+    render(<LogsViewer />);
+    const btn = await screen.findByText("Export CSV");
+    await waitFor(() => expect(btn.closest("button")?.disabled).toBe(false));
+    fireEvent.click(btn);
+    expect(await screen.findByText("Export failed")).toBeTruthy();
   });
 });
 
