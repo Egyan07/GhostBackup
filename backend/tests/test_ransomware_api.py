@@ -16,7 +16,12 @@ import syncer as syncer_mod
 from chunk_store import storage_available
 from config import CANARY_FILENAME, ConfigManager
 from manifest import ManifestDB
-from ransomware import activate_pause, is_backups_paused
+from ransomware import (
+    activate_pause,
+    evaluate_source_guard,
+    guard_is_skipped,
+    is_backups_paused,
+)
 from syncer import LocalSyncer
 
 pytestmark = pytest.mark.skipif(
@@ -175,11 +180,21 @@ class TestSecurityStatusAndSettings:
         assert guard["canary_files"] is True
         assert guard["mass_change_percent"] == 30
         assert guard["mass_change_min_files"] == 25
+        assert data["baseline"] == {"sources": [], "total_files": 0, "updated_at": None}
         offline = data["offline"]
         assert offline["enabled"] is False
         assert offline["path"] == str(client.env.offline)
         assert offline["copying"] is False
         assert offline["last_copy"] is None
+
+    def test_status_shows_saved_baseline_summary(self, client):
+        env = client.env
+        env.manifest.set_source_baseline("Docs", ["/data/a.txt", "/data/b.txt"])
+        data = client.get("/security/status").json()
+        assert data["baseline"]["total_files"] == 2
+        assert data["baseline"]["sources"][0]["source_label"] == "Docs"
+        assert data["baseline"]["sources"][0]["files"] == 2
+        assert data["baseline"]["updated_at"] == data["baseline"]["sources"][0]["updated_at"]
 
     def test_patch_settings_saves_guard_and_offline(self, client):
         r = client.patch("/settings/security", json={
@@ -249,6 +264,7 @@ class TestPauseFlow:
         assert resume.status_code == 200
         assert resume.json()["security"]["paused"] is False
         assert is_backups_paused(env.manifest) is False
+        assert guard_is_skipped(env.manifest, "Docs") is True
         assert (env.source / CANARY_FILENAME).is_file()
         client.reporter.alerts.add.assert_called_once()
 
@@ -270,6 +286,54 @@ class TestPauseFlow:
         ))
         assert len(env.manifest.get_runs(limit=100)) == len(before)
         client.reporter.alert_and_notify.assert_not_called()
+
+    def test_backup_job_saves_baseline_and_resume_skips_once(self, client):
+        env = client.env
+        for index in range(30):
+            (env.source / f"file_{index:02d}.txt").write_bytes(f"data {index}".encode())
+        reporter = _make_reporter()
+
+        def run_job(full):
+            api_module._active_run = None
+            with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+                 patch("api._retry_locked_files", new=AsyncMock()):
+                asyncio.run(api_module.run_backup_job(
+                    full=full, sources=None, cfg=env.cfg, manifest=env.manifest,
+                    reporter=reporter, syncer=env.syncer, scheduler=client.scheduler,
+                ))
+
+        run_job(True)
+        baseline = env.manifest.get_source_baseline("Docs")
+        assert baseline is not None
+        assert len(baseline["paths"]) == 30
+
+        (env.source / "file_00.txt").write_bytes(b"changed content")
+        run_job(False)
+        baseline = env.manifest.get_source_baseline("Docs")
+        assert baseline is not None
+        assert len(baseline["paths"]) == 30
+
+        for index in range(10):
+            (env.source / f"file_{index:02d}.txt").unlink()
+        for index in range(10, 25):
+            (env.source / f"file_{index:02d}.txt").write_bytes(b"encrypted")
+        run_job(False)
+        assert is_backups_paused(env.manifest) is True
+        assert env.manifest.get_source_baseline("Docs")["paths"] == baseline["paths"]
+
+        assert client.post("/security/resume").status_code == 200
+        assert guard_is_skipped(env.manifest, "Docs") is True
+        run_job(False)
+        assert is_backups_paused(env.manifest) is False
+        assert guard_is_skipped(env.manifest, "Docs") is False
+        assert len(env.manifest.get_source_baseline("Docs")["paths"]) == 20
+
+        changed, _ = env.syncer.scan_source(
+            {"label": "Docs", "path": str(env.source)}, force_full=False
+        )
+        assert evaluate_source_guard(
+            env.cfg, env.manifest, {"label": "Docs", "path": str(env.source)}, changed
+        ) is None
 
     def test_guard_hit_stops_run_and_pauses_backups(self, client):
         env = client.env

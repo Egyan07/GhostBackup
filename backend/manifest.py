@@ -75,7 +75,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 10
+    _SCHEMA_VERSION = 11
 
     def _migrate(self) -> None:
         with self._lock:
@@ -361,6 +361,20 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 10")
                 self._conn.commit()
                 logger.info("DB migrated to schema v10 (images)")
+                current = 10
+
+            if current < 11:
+                # v11: ransomware guard baseline file sets per source
+                self._conn.executescript("""
+                    CREATE TABLE IF NOT EXISTS source_baselines (
+                        source_label TEXT PRIMARY KEY,
+                        paths_json   TEXT NOT NULL,
+                        updated_at   TEXT NOT NULL
+                    );
+                """)
+                self._conn.execute("UPDATE schema_version SET version = 11")
+                self._conn.commit()
+                logger.info("DB migrated to schema v11 (source baselines)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -1229,18 +1243,76 @@ class ManifestDB:
             self._conn.execute("DELETE FROM security_state WHERE key = ?", (key,))
             self._conn.commit()
 
-    def get_last_successful_source_paths(self, source_label: str) -> list[str]:
-        """Paths backed up for one source in its latest successful run."""
+    def set_source_baseline(self, source_label: str, paths: list[str]) -> None:
+        """Save the current file set for one source as its guard baseline."""
+        label = str(source_label).strip()
+        if not label:
+            return
+        clean = sorted({str(p) for p in paths if str(p).strip()})
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO source_baselines (source_label, paths_json, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(source_label) DO UPDATE SET
+                     paths_json = excluded.paths_json,
+                     updated_at = excluded.updated_at""",
+                (label, json.dumps(clean), now),
+            )
+            self._conn.commit()
+
+    def get_source_baseline(self, source_label: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT paths_json, updated_at FROM source_baselines WHERE source_label = ?",
+                (source_label,),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            raw = json.loads(row["paths_json"])
+        except (TypeError, json.JSONDecodeError):
+            raw = []
+        if not isinstance(raw, list):
+            raw = []
+        paths = [str(p) for p in raw if str(p).strip()]
+        return {
+            "source_label": source_label,
+            "paths": paths,
+            "updated_at": row["updated_at"],
+        }
+
+    def get_source_baseline_stats(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                """SELECT original_path FROM files
-                   WHERE source_label = ? AND run_id = (
-                       SELECT f2.run_id FROM files f2
-                       JOIN runs r2 ON r2.id = f2.run_id
-                       WHERE f2.source_label = ? AND r2.status = 'success'
-                       ORDER BY f2.run_id DESC LIMIT 1
-                   )""",
-                (source_label, source_label),
+                "SELECT source_label, paths_json, updated_at FROM source_baselines "
+                "ORDER BY source_label"
+            ).fetchall()
+        stats = []
+        for row in rows:
+            try:
+                raw = json.loads(row["paths_json"])
+            except (TypeError, json.JSONDecodeError):
+                raw = []
+            stats.append({
+                "source_label": row["source_label"],
+                "files": len(raw) if isinstance(raw, list) else 0,
+                "updated_at": row["updated_at"],
+            })
+        return stats
+
+    def get_guard_baseline_paths(self, source_label: str) -> list[str]:
+        """Return the saved baseline for a source, or fall back to accepted history."""
+        stored = self.get_source_baseline(source_label)
+        if stored is not None:
+            return stored["paths"]
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT DISTINCT f.original_path FROM files f
+                   JOIN runs r ON r.id = f.run_id
+                   WHERE f.source_label = ?
+                     AND r.status IN ('success', 'partial')""",
+                (source_label,),
             ).fetchall()
         return [str(r["original_path"]) for r in rows if r["original_path"]]
 

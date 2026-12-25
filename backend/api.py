@@ -48,6 +48,7 @@ from manifest import ManifestDB
 from ransomware import (
     activate_pause,
     check_source_canaries,
+    clear_guard_skip,
     copy_to_offline,
     evaluate_source_guard,
     is_backups_paused,
@@ -1147,6 +1148,7 @@ async def run_backup_job(
                 }
                 _active_run["libraries"][label] = lib_state
                 manifest.log(run_id, "INFO", f"Scanning {label}: {source['path']}")
+                present_paths: list[str] = []
 
                 try:
                     loop = asyncio.get_running_loop()
@@ -1169,7 +1171,9 @@ async def run_backup_job(
                         break
                     changed_files, skipped = await loop.run_in_executor(
                         executor,
-                        lambda s=source, f=full: syncer.scan_source(s, force_full=f),  # type: ignore[misc]
+                        lambda s=source, f=full, pp=present_paths: syncer.scan_source(  # type: ignore[misc]
+                            s, force_full=f, present_paths=pp
+                        ),
                     )
                     with _run_mutex:
                         _active_run["files_skipped"] += skipped
@@ -1195,6 +1199,12 @@ async def run_backup_job(
                     if total_files == 0:
                         lib_state["status"] = "success"
                         lib_state["pct"]    = 100
+                        if (
+                            _active_run.get("status") != "cancelling"
+                            and not ransomware_hit
+                        ):
+                            manifest.set_source_baseline(label, present_paths)
+                            clear_guard_skip(manifest, label)
                         manifest.log(run_id, "INFO",
                                      f"{label}: all files up-to-date, nothing to copy")
                         continue
@@ -1293,6 +1303,13 @@ async def run_backup_job(
                         lib_state["status"] = (
                             "partial" if lib_state["files_failed"] > 0 else "success"
                         )
+                    if (
+                        lib_state["status"] in ("success", "partial")
+                        and _active_run.get("status") != "cancelling"
+                        and not ransomware_hit
+                    ):
+                        manifest.set_source_baseline(label, present_paths)
+                        clear_guard_skip(manifest, label)
 
                 except FileNotFoundError as src_err:
                     logger.error(f"[{label}] Source missing: {src_err}")

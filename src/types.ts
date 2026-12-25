@@ -162,6 +162,11 @@ export interface SecurityStatus {
   pause: SecurityPause | null;
   engine_available: boolean;
   canary_filename?: string;
+  baseline?: {
+    sources: { source_label: string; files: number; updated_at: string }[];
+    total_files: number;
+    updated_at: string | null;
+  };
   guard: SecurityGuardStatus;
   offline: OfflineStatus;
 }

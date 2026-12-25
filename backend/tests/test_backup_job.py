@@ -38,10 +38,21 @@ def _make_manifest(run_id=1):
     return m
 
 
-def _make_syncer(changed_files=None, skipped=0):
+def _make_syncer(changed_files=None, skipped=0, present_paths=None):
     s = MagicMock()
     s.check_ssd.return_value = {"status": "ok"}
-    s.scan_source.return_value = (changed_files or [], skipped)
+    changed = changed_files or []
+    current_paths = list(present_paths) if present_paths is not None else [
+        f.get("original_path") for f in changed
+        if isinstance(f, dict) and f.get("original_path")
+    ]
+
+    def _scan(_source, force_full=False, present_paths=None):
+        if present_paths is not None:
+            present_paths.extend(current_paths)
+        return (changed, skipped)
+
+    s.scan_source.side_effect = _scan
     s.copy_file.return_value = "/fake/ssd/Accounts/file.xlsx"
     s.key_fingerprint = None
     return s
@@ -481,6 +492,86 @@ class TestWatcherQueueing:
 
         manifest.create_run.assert_called_once()
         manifest.finalize_run.assert_called_once()
+
+
+class TestRunBackupJobBaseline:
+    def setup_method(self):
+        _reset()
+
+    def test_saves_present_paths_as_baseline_after_source_completes(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        changed = [{
+            "name": "a.txt", "source_label": "Accounts",
+            "original_path": "C:/data/a.txt", "rel_path": "a.txt",
+            "size": 10, "mtime": 1.0, "xxhash": "a",
+        }]
+        present = ["C:/data/a.txt", "C:/data/b.txt"]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(changed_files=changed, present_paths=present)
+        reporter = _make_reporter()
+
+        with patch("api.clear_guard_skip") as clear_skip, \
+             patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        manifest.set_source_baseline.assert_called_once_with("Accounts", present)
+        clear_skip.assert_called_once_with(manifest, "Accounts")
+
+    def test_no_changed_files_still_updates_baseline(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        present = ["C:/data/a.txt", "C:/data/b.txt"]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(changed_files=[], present_paths=present)
+        reporter = _make_reporter()
+
+        with patch("api.clear_guard_skip") as clear_skip, \
+             patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        manifest.set_source_baseline.assert_called_once_with("Accounts", present)
+        clear_skip.assert_called_once_with(manifest, "Accounts")
+
+    def test_cancelled_run_does_not_update_baseline(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        changed = [{
+            "name": "a.txt", "source_label": "Accounts",
+            "original_path": "C:/data/a.txt", "rel_path": "a.txt",
+            "size": 10, "mtime": 1.0, "xxhash": "a",
+        }]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        syncer = _make_syncer(changed_files=changed, present_paths=["C:/data/a.txt"])
+        reporter = _make_reporter()
+
+        def copy_and_cancel(file_meta, run_id, on_progress=None):
+            api_module._active_run["status"] = "cancelling"
+            return "/fake/ssd/Accounts/a.txt"
+
+        syncer.copy_file.side_effect = copy_and_cancel
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        manifest.set_source_baseline.assert_not_called()
 
 
 class TestRunBackupJobCancellation:

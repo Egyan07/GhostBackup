@@ -313,6 +313,48 @@ def test_get_snapshot_files_excludes_failed_cancelled_and_interrupted_runs(db):
     assert db.get_snapshot_library_summary(run_5)["Accounts"]["files_transferred"] == 2
 
 
+def test_source_baseline_round_trip_and_stats(db):
+    assert db.get_guard_baseline_paths("Docs") == []
+    db.set_source_baseline("Docs", ["/data/b.txt", "/data/a.txt", "/data/a.txt"])
+    baseline = db.get_source_baseline("Docs")
+    assert baseline["paths"] == ["/data/a.txt", "/data/b.txt"]
+    assert baseline["updated_at"]
+    assert db.get_guard_baseline_paths("Docs") == ["/data/a.txt", "/data/b.txt"]
+    stats = db.get_source_baseline_stats()
+    assert stats == [{
+        "source_label": "Docs", "files": 2, "updated_at": baseline["updated_at"],
+    }]
+    db.set_source_baseline("Docs", [])
+    assert db.get_guard_baseline_paths("Docs") == []
+
+
+def test_guard_baseline_falls_back_to_accepted_history(db):
+    run_1 = db.create_run(full_backup=True)
+    db.record_file(run_1, {
+        "source_label": "Docs", "name": "a.txt",
+        "original_path": "/data/Docs/a.txt", "size": 10, "xxhash": "a",
+    }, "/backup/1/a.txt")
+    _finish_snapshot_run(db, run_1, "success")
+
+    run_2 = db.create_run(full_backup=False)
+    db.record_file(run_2, {
+        "source_label": "Docs", "name": "bad.txt",
+        "original_path": "/data/Docs/bad.txt", "size": 10, "xxhash": "bad",
+    }, "/backup/2/bad.txt")
+    _finish_snapshot_run(db, run_2, "failed")
+
+    run_3 = db.create_run(full_backup=False)
+    db.record_file(run_3, {
+        "source_label": "Docs", "name": "b.txt",
+        "original_path": "/data/Docs/b.txt", "size": 10, "xxhash": "b",
+    }, "/backup/3/b.txt")
+    _finish_snapshot_run(db, run_3, "partial")
+
+    assert set(db.get_guard_baseline_paths("Docs")) == {
+        "/data/Docs/a.txt", "/data/Docs/b.txt",
+    }
+
+
 # ── Hash cache ────────────────────────────────────────────────────────────────
 
 def test_get_file_hash_missing_returns_none(db):

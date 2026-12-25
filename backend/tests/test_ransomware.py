@@ -19,9 +19,11 @@ from manifest import ManifestDB
 from ransomware import (
     activate_pause,
     check_source_canaries,
+    clear_guard_skip,
     copy_to_offline,
     evaluate_source_guard,
     get_pause_state,
+    guard_is_skipped,
     is_backups_paused,
     refresh_canaries,
     resume_backups,
@@ -251,6 +253,55 @@ class TestChangeGuard:
         assert evaluate_source_guard(
             env.cfg, env.manifest, _source_dict(env), changed
         ) is None
+
+    def test_incremental_backup_keeps_full_baseline(self, env_factory):
+        env = env_factory()
+        for index in range(30):
+            (env.source / f"file_{index:02d}.txt").write_bytes(f"data {index}".encode())
+        _backup(env)
+        paths = [str(env.source / f"file_{index:02d}.txt") for index in range(30)]
+        env.manifest.set_source_baseline("Docs", paths)
+
+        (env.source / "file_00.txt").write_bytes(b"changed content")
+        changed, _ = env.syncer.scan_source(_source_dict(env), force_full=False)
+        assert [item["name"] for item in changed] == ["file_00.txt"]
+        assert evaluate_source_guard(
+            env.cfg, env.manifest, _source_dict(env), changed
+        ) is None
+
+        for index in range(10):
+            (env.source / f"file_{index:02d}.txt").unlink()
+        for index in range(10, 25):
+            (env.source / f"file_{index:02d}.txt").write_bytes(
+                f"encrypted {index}".encode()
+            )
+        changed, _ = env.syncer.scan_source(_source_dict(env), force_full=False)
+        hit = evaluate_source_guard(env.cfg, env.manifest, _source_dict(env), changed)
+        assert hit is not None
+        assert hit["mass_change"] is True
+        assert hit["total_previous"] == 30
+
+    def test_resume_skips_guard_until_cleared_for_source(self, env_factory):
+        env = env_factory()
+        for index in range(30):
+            (env.source / f"file_{index:02d}.txt").write_bytes(f"data {index}".encode())
+        _backup(env)
+        env.manifest.set_source_baseline(
+            "Docs", [str(env.source / f"file_{index:02d}.txt") for index in range(30)]
+        )
+        activate_pause(env.manifest, ["test signal"], source_label="Docs")
+        resume_backups(env.cfg, env.manifest)
+        assert guard_is_skipped(env.manifest, "Docs") is True
+        (env.source / "evil.locked").write_bytes(b"encrypted")
+        changed = [{"original_path": str(env.source / "evil.locked")}]
+        assert evaluate_source_guard(
+            env.cfg, env.manifest, _source_dict(env), changed
+        ) is None
+        clear_guard_skip(env.manifest, "Docs")
+        assert guard_is_skipped(env.manifest, "Docs") is False
+        hit = evaluate_source_guard(env.cfg, env.manifest, _source_dict(env), changed)
+        assert hit is not None
+        assert hit["ransom_hits"]
 
 
 class TestPauseState:

@@ -52,6 +52,7 @@ const SECURITY_READY = {
   pause: null,
   engine_available: true,
   canary_filename: ".ghostbackup-canary",
+  baseline: { sources: [], total_files: 0, updated_at: null },
   guard: {
     enabled: true,
     mass_change_guard: true,
@@ -142,7 +143,7 @@ describe("Settings — ransomware protection", () => {
     await waitFor(() => expect(screen.getByText("Security settings saved")).toBeTruthy());
   });
 
-  it("shows the pause banner and resumes backups", async () => {
+  it("shows the pause banner and asks before resuming backups", async () => {
     apiMocks.securityStatus.mockResolvedValue({
       ...SECURITY_READY,
       paused: true,
@@ -158,11 +159,49 @@ describe("Settings — ransomware protection", () => {
     );
     expect(screen.getByText(/Canary file is changed/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Resume backups" }));
+    expect(apiMocks.resumeBackups).not.toHaveBeenCalled();
+    expect(screen.getByText(/skips the ransomware guard for the next backup/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Yes, resume backups" }));
     await waitFor(() => expect(apiMocks.resumeBackups).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByText("Backups resumed")).toBeTruthy());
     await waitFor(() =>
       expect(screen.queryByText(/Backups are paused after a possible ransomware attack/)).toBeNull()
     );
+  });
+
+  it("cancels resume confirmation without calling the API", async () => {
+    apiMocks.securityStatus.mockResolvedValue({
+      ...SECURITY_READY,
+      paused: true,
+      pause: {
+        paused: true,
+        reason: "Canary file is changed in source 'Docs'",
+        reasons: ["Canary file is changed in source 'Docs'"],
+      },
+    });
+    render(<Settings />);
+    await waitFor(() => screen.getByRole("button", { name: "Resume backups" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume backups" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(apiMocks.resumeBackups).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Resume backups" })).toBeTruthy();
+  });
+
+  it("shows the saved baseline summary", async () => {
+    apiMocks.securityStatus.mockResolvedValue({
+      ...SECURITY_READY,
+      baseline: {
+        sources: [{ source_label: "Docs", files: 120, updated_at: "2026-12-22T10:00:00+00:00" }],
+        total_files: 120,
+        updated_at: "2026-12-22T10:00:00+00:00",
+      },
+    });
+    render(<Settings />);
+    expect(
+      await screen.findByText(
+        /Mass-change baseline: 120 files protected, last updated 2026-12-22 10:00 UTC/
+      )
+    ).toBeTruthy();
   });
 
   it("starts an offline copy from the card", async () => {

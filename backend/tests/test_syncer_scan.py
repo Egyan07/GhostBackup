@@ -73,6 +73,43 @@ class TestScanSourceBasic:
         assert len(changed) == 1
         assert changed[0]["name"] == "invoice.xlsx"
 
+    def test_scan_collects_all_present_paths_when_requested(self, syncer, source_dir):
+        _write(source_dir, "invoice.xlsx")
+        _write(source_dir, "report.pdf")
+        present: list[str] = []
+        changed, _ = syncer.scan_source(
+            {"label": "Test", "path": str(source_dir)},
+            present_paths=present,
+        )
+        assert len(changed) == 2
+        assert set(present) == {
+            str(source_dir / "invoice.xlsx"),
+            str(source_dir / "report.pdf"),
+        }
+
+    def test_scan_present_paths_include_unchanged_files(self, source_dir):
+        cfg = _make_config(exclude_patterns=["*.tmp"])
+        mani = _make_manifest()
+        syncer = LocalSyncer(config=cfg, manifest=mani)
+        _write(source_dir, "a.txt")
+        _write(source_dir, "b.txt")
+        first, _ = syncer.scan_source({"label": "Test", "path": str(source_dir)})
+        b_meta = next(item for item in first if item["name"] == "b.txt")
+        mani.get_file_hash.side_effect = lambda path: {
+            "xxhash": b_meta["xxhash"],
+            "mtime": b_meta["mtime"],
+            "size": b_meta["size"],
+        } if path.endswith("b.txt") else None
+        _write(source_dir, "a.txt", b"changed")
+        present: list[str] = []
+        changed, _ = syncer.scan_source(
+            {"label": "Test", "path": str(source_dir)}, present_paths=present
+        )
+        assert [item["name"] for item in changed] == ["a.txt"]
+        assert set(present) == {
+            str(source_dir / "a.txt"), str(source_dir / "b.txt"),
+        }
+
     def test_multiple_files_all_detected(self, syncer, source_dir):
         _write(source_dir, "a.xlsx")
         _write(source_dir, "b.xlsx")

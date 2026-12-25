@@ -92,6 +92,7 @@ export default function Settings() {
   const [healthData, setHealthData] = useState<HealthData | null>(null);
   const [securityStatus, setSecurityStatus] = useState<SecurityStatus | null>(null);
   const [securityMsg, setSecurityMsg] = useState<string | null>(null);
+  const [confirmResume, setConfirmResume] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -190,6 +191,7 @@ export default function Settings() {
       if (!api.resumeBackups) throw new Error("Resume is not available");
       const res = await api.resumeBackups();
       if (res?.security) setSecurityStatus(res.security);
+      setConfirmResume(false);
       setSecurityMsg("Backups resumed");
     } catch (e) {
       setError(e as Error);
@@ -455,9 +457,32 @@ export default function Settings() {
               <div style={{ fontSize: 12, marginTop: 4 }}>
                 Check your files. If they are safe, resume backups.
               </div>
-              <button className="btn btn-danger btn-sm mt-8" onClick={resumeBackups}>
-                Resume backups
-              </button>
+              {confirmResume ? (
+                <div className="mt-8">
+                  <div style={{ fontSize: 12, marginBottom: 8 }}>
+                    Resume backups skips the ransomware guard for the next backup of each source.
+                    Make sure you checked the files in the affected folder.
+                  </div>
+                  <div className="flex gap-8">
+                    <button className="btn btn-danger btn-sm" onClick={resumeBackups}>
+                      Yes, resume backups
+                    </button>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setConfirmResume(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  className="btn btn-danger btn-sm mt-8"
+                  onClick={() => setConfirmResume(true)}
+                >
+                  Resume backups
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -465,6 +490,11 @@ export default function Settings() {
         <div className="text-sm text-secondary mb-12 measure">
           These checks run before each backup. When a check hits, the current run stops and all
           backups, cloud sync, and prune stay paused until you resume.
+        </div>
+        <div className="text-xs text-tertiary mb-12">
+          {securityStatus?.baseline?.updated_at
+            ? `Mass-change baseline: ${securityStatus.baseline.total_files} files protected, last updated ${securityStatus.baseline.updated_at.slice(0, 16).replace("T", " ")} UTC.`
+            : "Mass-change baseline: not saved yet. The first completed backup will save it."}
         </div>
 
         <div className="flex items-center gap-12 mb-12">

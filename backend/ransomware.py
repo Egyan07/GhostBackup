@@ -27,6 +27,7 @@ except Exception:  # pragma: no cover - extension is built by install scripts
     _engine = None
 
 PAUSE_KEY = "ransomware_pause"
+GUARD_SKIP_KEY = "guard_skip_sources"
 OFFLINE_MARKER = ".ghostbackup-offline"
 
 
@@ -96,11 +97,60 @@ def activate_pause(
     return state
 
 
+def _guard_skip_sources(manifest: Any) -> list[str]:
+    getter = getattr(manifest, "get_security_state", None)
+    if not callable(getter):
+        return []
+    try:
+        state = getter(GUARD_SKIP_KEY)
+    except Exception:
+        return []
+    if not isinstance(state, dict):
+        return []
+    sources = state.get("sources")
+    if not isinstance(sources, list):
+        return []
+    return [str(label) for label in sources if str(label).strip()]
+
+
+def guard_is_skipped(manifest: Any, source_label: str) -> bool:
+    return source_label in _guard_skip_sources(manifest)
+
+
+def clear_guard_skip(manifest: Any, source_label: str) -> None:
+    """Remove one source from the skip list after it completes a backup."""
+    sources = _guard_skip_sources(manifest)
+    if source_label not in sources:
+        return
+    remaining = [label for label in sources if label != source_label]
+    setter = getattr(manifest, "set_security_state", None)
+    deleter = getattr(manifest, "delete_security_state", None)
+    if remaining and callable(setter):
+        setter(GUARD_SKIP_KEY, {"sources": remaining})
+    elif callable(deleter):
+        deleter(GUARD_SKIP_KEY)
+
+
 def resume_backups(cfg: Any, manifest: Any) -> None:
-    """Clear the pause and recreate canaries so the next run starts clean."""
+    """Clear the pause, skip the next guard pass, and recreate canaries."""
     deleter = getattr(manifest, "delete_security_state", None)
     if callable(deleter):
         deleter(PAUSE_KEY)
+    skip_labels: list[str] = []
+    try:
+        for source in cfg.get_enabled_sources():
+            if not isinstance(source, dict):
+                continue
+            label = source.get("label") or source.get("name")
+            if label:
+                skip_labels.append(str(label))
+    except Exception:
+        skip_labels = []
+    setter = getattr(manifest, "set_security_state", None)
+    if skip_labels and callable(setter):
+        setter(GUARD_SKIP_KEY, {"sources": sorted(set(skip_labels))})
+    elif callable(deleter):
+        deleter(GUARD_SKIP_KEY)
     refresh_canaries(cfg, manifest)
 
 
@@ -202,13 +252,15 @@ def evaluate_source_guard(
 ) -> Optional[dict]:
     if not _guard_enabled(cfg) or _engine is None:
         return None
+    label = source.get("label") or source.get("name", "")
+    if label and guard_is_skipped(manifest, label):
+        return None
     check_mass = _cfg_bool(cfg, "mass_change_guard_enabled", True)
     check_ext = _cfg_bool(cfg, "ransom_extensions_enabled", True)
     if not check_mass and not check_ext:
         return None
-    label = source.get("label") or source.get("name", "")
     try:
-        previous = manifest.get_last_successful_source_paths(label)
+        previous = manifest.get_guard_baseline_paths(label)
     except Exception:
         previous = []
     if not isinstance(previous, list):
@@ -386,6 +438,30 @@ def _verify_offline_manifest(cfg: Any, manifest_path: Path, encrypted: bool) -> 
             raise RuntimeError("Offline manifest verification failed: database is damaged")
 
 
+def _baseline_summary(manifest: Any) -> dict:
+    getter = getattr(manifest, "get_source_baseline_stats", None)
+    sources: list[dict] = []
+    if callable(getter):
+        try:
+            raw = getter()
+        except Exception:
+            raw = []
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    sources.append({
+                        "source_label": str(item.get("source_label", "")),
+                        "files": int(item.get("files", 0) or 0),
+                        "updated_at": item.get("updated_at"),
+                    })
+    updated = [item["updated_at"] for item in sources if item.get("updated_at")]
+    return {
+        "sources": sources,
+        "total_files": sum(item["files"] for item in sources),
+        "updated_at": max(updated) if updated else None,
+    }
+
+
 def security_status(cfg: Any, manifest: Any) -> dict:
     pause = get_pause_state(manifest)
     return {
@@ -393,6 +469,7 @@ def security_status(cfg: Any, manifest: Any) -> dict:
         "pause": pause,
         "engine_available": storage_available(),
         "canary_filename": CANARY_FILENAME,
+        "baseline": _baseline_summary(manifest),
         "guard": {
             "enabled": _guard_enabled(cfg),
             "mass_change_guard": _cfg_bool(cfg, "mass_change_guard_enabled", True),

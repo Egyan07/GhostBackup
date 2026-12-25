@@ -432,7 +432,13 @@ class LocalSyncer:
         self,
         source: dict,
         force_full: bool = False,
+        present_paths: Optional[list[str]] = None,
     ) -> tuple[list[dict], int]:
+        """Scan one source for changed files.
+
+        If present_paths is given, append every current eligible file path to it.
+        This includes unchanged files and is used for the ransomware baseline.
+        """
         label    = source.get("label") or source.get("name", "?")
         src_path = Path(source["path"])
 
@@ -474,6 +480,9 @@ class LocalSyncer:
                 )
                 skipped += 1
                 continue
+
+            if present_paths is not None:
+                present_paths.append(str(original))
 
             file_hash = None
             cached = None
