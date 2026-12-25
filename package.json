@@ -1,6 +1,6 @@
 {
   "name": "ghostbackup",
-  "version": "4.0.2",
+  "version": "4.1.0",
   "description": "Encrypted Windows backup, ransomware protection, recovery media and central console",
   "author": "Egyan07",
   "license": "MIT",

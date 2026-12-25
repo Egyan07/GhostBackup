@@ -17,7 +17,7 @@ from config import ConfigManager
 from ransomware import is_backups_paused
 
 logger = logging.getLogger("console_agent")
-APP_VERSION = "4.0.2"
+APP_VERSION = "4.1.0"
 
 _state_lock = threading.Lock()
 _state: dict[str, Any] = {

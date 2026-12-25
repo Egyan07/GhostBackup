@@ -4,6 +4,23 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.1.0 — Reliability, Recovery and Polish
+
+### Fixed
+- **Backup cancellation and interrupted runs.** Cancel now waits for cleanup, and a new backup is blocked until the cancelled run stops. If GhostBackup closes during a backup, the next start marks the run as interrupted and shows a warning.
+- **Incremental restore.** Restore now includes the latest version of every file as of the selected backup, not only files changed in that run. Deleted files can be restored too. The Restore page marks incremental runs and explains this.
+- **Ransomware guard baseline and resume.** Each completed backup saves a baseline of the files present. Resume backups skips the guard once for the next backup of each source and recreates canary files. Settings shows the saved baseline size and date.
+- **Locked files.** Locked or unreadable files are reported instead of skipped silently. GhostBackup retries failed locked files once. Failed files make the run partial or failed, and the report and alerts show the error.
+- **Invalid settings.** The API returns HTTP 400 with a clear message for bad schedule, timezone, URL path, compression or SMTP values. A bad config file is backed up and repaired on load.
+- **Run CSV export.** The export route now returns CSV. Export includes skipped file counts and guards against spreadsheet formula injection. Run History has an Export CSV button.
+- **Console and Settings details.** A new console agent shows Encryption: Unknown until the first heartbeat. Settings explains when the watcher is stopped with sources configured. Startup and deep health checks count files instead of copies. The key path wraps and keeps its label on one line.
+
+### Tests
+- 756 backend tests, 339 frontend tests and 133 Electron tests.
+
+### Upgrade notes
+- A malformed `config.yaml` is copied to a timestamped backup before GhostBackup repairs it.
+
 ## v4.0.2 — Key Backup Prompt and Smoke Test
 
 ### Added

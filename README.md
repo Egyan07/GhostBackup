@@ -5,6 +5,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/Egyan07/GhostBackup/ci.yml?label=CI)](https://github.com/Egyan07/GhostBackup/actions)
 [![License](https://img.shields.io/github/license/Egyan07/GhostBackup)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
+[![Total tests](https://img.shields.io/badge/total%20tests-1263-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
 
 GhostBackup is an encrypted backup app for Windows. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
 
@@ -17,7 +18,7 @@ It was built for a small accounting firm in the UK that must keep seven years of
 - **Encrypts every copy.** Chunks and files use AES-256-GCM. Each copy is checked against the source hash after it is written.
 - **Keeps copies in several places.** Primary SSD, optional second SSD, S3-compatible cloud storage and a removable drive for offline copies.
 - **Watches for ransomware.** Mass file changes, known ransom extensions and canary files can pause backups and cloud sync until you resume them.
-- **Restores what you need.** One file, an earlier version, a whole folder or a full disk. You can also build a Windows PE recovery USB or ISO.
+- **Restores what you need.** One file, an earlier version, a whole folder as it was at a backup or a full disk. You can also build a Windows PE recovery USB or ISO.
 - **Watches several PCs from one page.** The central console collects heartbeats, alerts and run history from each backup PC.
 - **Keeps records for seven years.** Daily backups for 365 days, weekly backups for 2,555 days, an immutable window and a PDF health report.
 
@@ -62,7 +63,7 @@ A run starts from the schedule in `config.yaml` or from the file watcher. The wa
 
 ## Getting files back
 
-The **Restore** page lists the runs you can restore from. Pick a date and a library, then tick the files you want or search by name. If you tick nothing, the whole library is restored. Run a dry-run preview first. Restore writes decrypted files to a folder you choose or back to their original locations. Every restored file is checked against its backup hash, and existing files are skipped unless you turn on Replace existing files.
+The **Restore** page lists the runs you can restore from. Pick a date and a library, then tick the files you want or search by name. If you tick nothing, the whole library as it was at that backup is restored. Run a dry-run preview first. Restore writes decrypted files to a folder you choose or back to their original locations. Every restored file is checked against its backup hash, and existing files are skipped unless you turn on Replace existing files.
 
 The **Version History** page lists saved versions of each file and restores a chosen version. The **Full Images** page makes a sector-by-sector image of a physical disk and restores it to a disk or a VHDX file. It uses an elevated helper and refuses the disk that holds Windows. The **Recovery Media** page builds a Windows PE ISO or USB drive with the standalone restore tool. It needs the Windows ADK and the WinPE add-on on the build PC.
 
@@ -70,7 +71,7 @@ Restore drills are tracked separately. If you have not restored anything for 30,
 
 ## Ransomware and offline copies
 
-Before each backup, the ransomware guard checks for mass changes or deletions, known ransom file extensions, and canary files in each source folder. When a check hits, the current run stops and backups, cloud sync and prune stay paused until you resume in **Settings > Ransomware protection & offline copy**.
+Before each backup, the ransomware guard checks for mass changes or deletions, known ransom file extensions, and canary files in each source folder. When a check hits, the current run stops and backups, cloud sync and prune stay paused until you resume in **Settings > Ransomware protection & offline copy**. When you resume, the next backup of each source skips the guard once. Settings shows the saved baseline size and date.
 
 In the same card you can turn on the offline drive copy. After each successful run, GhostBackup copies the encrypted backup store to a removable drive, verifies the manifest, then ejects the drive so it stays offline.
 
@@ -139,10 +140,10 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (688) | `pytest backend/tests -v` |
-| Frontend tests (321) | `npm run test:frontend` |
-| Electron tests (119) | `npm run test:electron` |
-| Rust tests | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
+| Backend tests (756) | `pytest backend/tests -v` |
+| Frontend tests (339) | `npm run test:frontend` |
+| Electron tests (133) | `npm run test:electron` |
+| Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
 | Console UI build | `npm run build:console` |
 | Coverage | `npm run test:coverage` |
 | Types | `npm run typecheck` |

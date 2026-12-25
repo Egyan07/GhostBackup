@@ -41,7 +41,7 @@ from console_store import ConsoleStore
 from console_models import utcnow
 
 logger = logging.getLogger("console_api")
-APP_VERSION = "4.0.2"
+APP_VERSION = "4.1.0"
 OFFLINE_AFTER_SECONDS = 300
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _limiter = Limiter(key_func=get_remote_address)
