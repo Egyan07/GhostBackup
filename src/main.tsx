@@ -1,33 +1,40 @@
 /**
  * main.tsx — GhostBackup React Entry Point
  *
- * Renders the app once the Python backend is confirmed healthy.
- * Startup polling uses exponential backoff to catch the ready state
- * even if the IPC event arrives before the renderer has loaded.
+ * Renders the animated startup screen until the minimum intro has played
+ * and the Python backend is confirmed healthy.
  */
 
 import { createRoot } from "react-dom/client";
 import { useState, useEffect } from "react";
 import App from "./GhostBackup";
 import ErrorBoundary from "./components/ErrorBoundary";
+import SplashScreen from "./components/SplashScreen";
 import "./splash.css";
 import "./styles.css";
 
 const BACKOFF_DELAYS = [200, 400, 800, 1500, 2500, 4000, 5000];
+// Full intro is 6.8s; reveal just before the wings fade out at the end.
+const SPLASH_MIN_MS = 6600;
 
 function BackendProvider() {
   const [state, setState] = useState<"loading" | "ready" | "crashed">("loading");
   const [crashCode, setCrashCode] = useState<number | null>(null);
+  const [introDone, setIntroDone] = useState(false);
+
+  useEffect(() => {
+    const id = setTimeout(() => setIntroDone(true), SPLASH_MIN_MS);
+    return () => clearTimeout(id);
+  }, []);
+
+  const showMain = state === "ready" && introDone;
 
   // Add/remove splash-active class on body so splash.css styles
   // don't bleed into the main app layout
   useEffect(() => {
-    if (state !== "ready") {
-      document.body.classList.add("splash-active");
-    } else {
-      document.body.classList.remove("splash-active");
-    }
-  }, [state]);
+    document.body.classList.toggle("splash-active", !showMain);
+    return () => document.body.classList.remove("splash-active");
+  }, [showMain]);
 
   useEffect(() => {
     if (!window.ghostbackup) {
@@ -76,34 +83,14 @@ function BackendProvider() {
     };
   }, []);
 
-  if (state === "ready")
+  if (showMain)
     return (
       <ErrorBoundary>
         <App />
       </ErrorBoundary>
     );
 
-  return (
-    <div className="splash">
-      <div className="logo">GhostBackup</div>
-      <div className="sub">Local encrypted backup</div>
-      {state === "loading" && (
-        <div className="status">
-          <span className="dot" />
-          Starting backup service...
-        </div>
-      )}
-      {state === "crashed" && (
-        <div className="error" role="alert">
-          <div>The backup service stopped unexpectedly (exit code: {crashCode}).</div>
-          <div style={{ marginTop: 8 }}>
-            Check that Python 3.10 or newer is installed, then run:
-          </div>
-          <code>pip install -r backend/requirements.txt</code>
-        </div>
-      )}
-    </div>
-  );
+  return <SplashScreen crashed={state === "crashed"} crashCode={crashCode} />;
 }
 
 createRoot(document.getElementById("root")!).render(<BackendProvider />);

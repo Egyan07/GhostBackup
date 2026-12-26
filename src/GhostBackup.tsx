@@ -173,7 +173,7 @@ export default function App() {
         <div className="sidebar-logo">
           <LogoMark size={28} />
           <div className="logo-name">GhostBackup</div>
-          <span className="sr-only">Local encrypted backup</span>
+          <span className="sr-only">Backup, recovery and protection</span>
         </div>
 
         <div className="sidebar-status">

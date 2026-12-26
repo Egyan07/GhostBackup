@@ -15,6 +15,7 @@ const {
   Tray,
   Menu,
   nativeImage,
+  nativeTheme,
   Notification,
 } = require("electron");
 const path = require("path");
@@ -431,13 +432,18 @@ function waitForBackend(timeoutMs = HEALTH_TIMEOUT) {
 
 // ── Window creation ───────────────────────────────────────────────────────────
 function createWindow() {
+  // Keep the native title bar light to match the app paper theme.
+  nativeTheme.themeSource = "light";
+  if (IS_WIN) Menu.setApplicationMenu(null);
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 960,
     minHeight: 600,
-    backgroundColor: "#0e0f11",
+    backgroundColor: "#e7e9e3",
     titleBarStyle: IS_WIN ? "default" : "hiddenInset",
+    autoHideMenuBar: true,
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
