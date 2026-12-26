@@ -125,7 +125,7 @@ Known limits:
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
 - One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
 - The watcher and startup entry work after user login only.
-- Tested up to about 50 GB. Larger libraries have not been tested.
+- Tested with a 56 GB file (compressible test data). Much larger or mixed real-world libraries have not been tested.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
 ## Development
