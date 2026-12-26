@@ -8,6 +8,7 @@ const apiMocks = vi.hoisted(() => ({
   vssStatus: vi.fn(),
   addSite: vi.fn(),
   removeSite: vi.fn(),
+  ssdStatus: vi.fn(),
 }));
 
 vi.mock("../api-client", () => ({
@@ -19,7 +20,7 @@ vi.mock("../api-client", () => ({
     addSite: apiMocks.addSite,
     removeSite: apiMocks.removeSite,
     startRun: vi.fn(),
-    ssdStatus: vi.fn().mockResolvedValue(null),
+    ssdStatus: apiMocks.ssdStatus,
   },
 }));
 
@@ -42,6 +43,7 @@ describe("BackupConfig", () => {
       sources: [{ label: "Accounts", path: "/data/accounts", enabled: true }],
     });
     apiMocks.updateConfig.mockResolvedValue({});
+    apiMocks.ssdStatus.mockResolvedValue(null);
     apiMocks.vssStatus.mockResolvedValue({
       enabled: true,
       supported: true,
@@ -149,6 +151,28 @@ describe("BackupConfig", () => {
         expect.objectContaining({ dedup_enabled: false })
       )
     );
+  });
+
+  it("refreshes the SSD card after saving a new path", async () => {
+    apiMocks.ssdStatus
+      .mockResolvedValueOnce({ status: "not_configured", error: "No SSD path set in config" })
+      .mockResolvedValue({
+        status: "ok",
+        path: "E:\\Backup",
+        used_gb: 10,
+        available_gb: 90,
+        total_gb: 100,
+      });
+
+    render(<BackupConfig />);
+
+    fireEvent.change(await screen.findByPlaceholderText(/GhostBackup/), {
+      target: { value: "E:\\Backup" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.getByText("SSD connected")).toBeTruthy());
+    expect(apiMocks.ssdStatus).toHaveBeenCalledTimes(2);
   });
 
   it("persists source toggle changes through the API", async () => {

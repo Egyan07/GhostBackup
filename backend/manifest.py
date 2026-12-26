@@ -852,7 +852,7 @@ class ManifestDB:
         offset: int = 0,
     ) -> list[dict]:
         """Return the latest version of each backed-up file, with its version count."""
-        conditions = ["r.status != 'failed'"]
+        conditions = ["r.status IN ('success', 'partial')"]
         params: list = []
         if library:
             conditions.append("f.source_label = ?")
@@ -875,7 +875,7 @@ class ManifestDB:
                             JOIN runs r2 ON r2.id = f2.run_id
                             WHERE f2.source_label = f.source_label
                               AND f2.original_path = f.original_path
-                              AND r2.status != 'failed') AS version_count
+                              AND r2.status IN ('success', 'partial')) AS version_count
                     FROM files f
                     JOIN runs r ON r.id = f.run_id
                     WHERE {where}
@@ -884,7 +884,7 @@ class ManifestDB:
                           JOIN runs r3 ON r3.id = f3.run_id
                           WHERE f3.source_label = f.source_label
                             AND f3.original_path = f.original_path
-                            AND r3.status != 'failed'
+                            AND r3.status IN ('success', 'partial')
                       )
                     ORDER BY r.started_at DESC, f.id DESC
                     LIMIT ? OFFSET ?""",
@@ -903,7 +903,7 @@ class ManifestDB:
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
                    WHERE f.source_label = ? AND f.original_path = ?
-                     AND r.status != 'failed'
+                     AND r.status IN ('success', 'partial')
                    ORDER BY r.started_at DESC, f.id DESC""",
                 (source_label, original_path),
             ).fetchall()
@@ -921,13 +921,13 @@ class ManifestDB:
                                   f.storage_format
                    FROM files f
                    JOIN runs r ON r.id = f.run_id
-                   WHERE f.source_label = ? AND r.status != 'failed'
+                   WHERE f.source_label = ? AND r.status IN ('success', 'partial')
                      AND NOT EXISTS (
                          SELECT 1 FROM files nf
                          JOIN runs nr ON nr.id = nf.run_id
                          WHERE nf.source_label = f.source_label
                            AND nf.original_path = f.original_path
-                           AND nr.status != 'failed'
+                           AND nr.status IN ('success', 'partial')
                            AND nf.id > f.id
                      )
                    ORDER BY f.transferred_at DESC""",

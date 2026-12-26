@@ -1219,6 +1219,7 @@ class ConfigManager:
         if "smtp" in safe:
             safe["smtp"].pop("password", None)
         safe["encryption_active"]   = self.encryption_enabled
+        safe["hkdf_salt_active"]     = bool(self.hkdf_salt != b"ghostbackup-stream-v1")
         safe["compliance_min_days"] = self.compliance_min_days
         return safe
 

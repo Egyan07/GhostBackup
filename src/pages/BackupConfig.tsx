@@ -10,7 +10,7 @@ import type {
   VssStatus,
 } from "../types";
 
-function SsdDriveStatus({ path }: { path?: string }) {
+function SsdDriveStatus({ path, refreshKey }: { path?: string; refreshKey?: number }) {
   const [status, setStatus] = useState<SsdStorage | null>(null);
 
   useEffect(() => {
@@ -22,7 +22,7 @@ function SsdDriveStatus({ path }: { path?: string }) {
       .ssdStatus()
       .then(setStatus)
       .catch(() => setStatus(null));
-  }, [path]);
+  }, [path, refreshKey]);
 
   if (!path)
     return (
@@ -82,6 +82,7 @@ export default function BackupConfig() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [ssdRefresh, setSsdRefresh] = useState(0);
   const [error, setError] = useState<Error | null>(null);
   const [vss, setVss] = useState<VssStatus | null>(null);
   const [cloud, setCloud] = useState<CloudStatus | null>(null);
@@ -147,6 +148,7 @@ export default function BackupConfig() {
     setError(null);
     try {
       await api.updateConfig(buildPayload(cfg));
+      setSsdRefresh((n) => n + 1);
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     } catch (e) {
@@ -244,6 +246,7 @@ export default function BackupConfig() {
     setError(null);
     try {
       await api.updateConfig(buildPayload(updated));
+      setSsdRefresh((n) => n + 1);
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     } catch (e) {
@@ -372,7 +375,7 @@ export default function BackupConfig() {
             {saving ? "Saving…" : "Save"}
           </button>
         </div>
-        <SsdDriveStatus path={cfg.ssd_path} />
+        <SsdDriveStatus path={cfg.ssd_path} refreshKey={ssdRefresh} />
       </div>
 
       <div className="grid-2 mb-16">

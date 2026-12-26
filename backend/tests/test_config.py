@@ -414,6 +414,18 @@ def test_to_dict_safe_includes_compliance_min_days(cfg):
     assert safe["compliance_min_days"] == 7 * 365
 
 
+def test_to_dict_safe_reports_default_salt_inactive(cfg, monkeypatch):
+    monkeypatch.setattr(
+        ConfigManager, "hkdf_salt", property(lambda self: b"ghostbackup-stream-v1")
+    )
+    assert cfg.to_dict_safe()["hkdf_salt_active"] is False
+
+
+def test_to_dict_safe_reports_custom_salt_active(cfg, monkeypatch):
+    monkeypatch.setattr(ConfigManager, "hkdf_salt", property(lambda self: b"custom-salt"))
+    assert cfg.to_dict_safe()["hkdf_salt_active"] is True
+
+
 # ── Deep merge ────────────────────────────────────────────────────────────────
 
 def test_deep_merge_partial_override_preserves_other_keys(tmp_path):

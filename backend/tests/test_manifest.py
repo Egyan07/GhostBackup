@@ -313,6 +313,67 @@ def test_get_snapshot_files_excludes_failed_cancelled_and_interrupted_runs(db):
     assert db.get_snapshot_library_summary(run_5)["Accounts"]["files_transferred"] == 2
 
 
+def test_version_history_excludes_cancelled_and_interrupted_runs(db):
+    run_1 = db.create_run(full_backup=True)
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "a.txt",
+        "original_path": "/data/Accounts/a.txt", "size": 10, "xxhash": "old",
+    }, "/backup/1/a.txt")
+    db.record_file(run_1, {
+        "source_label": "Accounts", "name": "b.txt",
+        "original_path": "/data/Accounts/b.txt", "size": 10, "xxhash": "base",
+    }, "/backup/1/b.txt")
+    _finish_snapshot_run(db, run_1, "success")
+
+    run_2 = db.create_run(full_backup=False)
+    db.record_file(run_2, {
+        "source_label": "Accounts", "name": "a.txt",
+        "original_path": "/data/Accounts/a.txt", "size": 10, "xxhash": "bad",
+    }, "/backup/2/a.txt")
+    db.record_file(run_2, {
+        "source_label": "Accounts", "name": "c.txt",
+        "original_path": "/data/Accounts/c.txt", "size": 10, "xxhash": "cancelled",
+    }, "/backup/2/c.txt")
+    _finish_snapshot_run(db, run_2, "cancelled")
+
+    run_3 = db.create_run(full_backup=False)
+    db.record_file(run_3, {
+        "source_label": "Accounts", "name": "b.txt",
+        "original_path": "/data/Accounts/b.txt", "size": 10, "xxhash": "interrupted",
+    }, "/backup/3/b.txt")
+    db.record_file(run_3, {
+        "source_label": "Accounts", "name": "d.txt",
+        "original_path": "/data/Accounts/d.txt", "size": 10, "xxhash": "interrupted",
+    }, "/backup/3/d.txt")
+    _finish_snapshot_run(db, run_3, "interrupted")
+
+    run_4 = db.create_run(full_backup=False)
+    db.record_file(run_4, {
+        "source_label": "Accounts", "name": "a.txt",
+        "original_path": "/data/Accounts/a.txt", "size": 10, "xxhash": "partial",
+    }, "/backup/4/a.txt")
+    _finish_snapshot_run(db, run_4, "partial")
+
+    by_name = {row["name"]: row for row in db.get_versioned_files()}
+    assert set(by_name) == {"a.txt", "b.txt"}
+    assert by_name["a.txt"]["xxhash"] == "partial"
+    assert by_name["a.txt"]["version_count"] == 2
+    assert by_name["b.txt"]["xxhash"] == "base"
+    assert by_name["b.txt"]["version_count"] == 1
+
+    history = db.get_file_versions("Accounts", "/data/Accounts/a.txt")
+    assert [(row["run_id"], row["xxhash"]) for row in history] == [
+        (run_4, "partial"),
+        (run_1, "old"),
+    ]
+    assert db.get_file_versions("Accounts", "/data/Accounts/c.txt") == []
+
+    latest = {row["name"]: row for row in db.get_latest_backed_up_files_for_source("Accounts")}
+    assert set(latest) == {"a.txt", "b.txt"}
+    assert latest["a.txt"]["xxhash"] == "partial"
+    assert latest["b.txt"]["xxhash"] == "base"
+
+
 def test_source_baseline_round_trip_and_stats(db):
     assert db.get_guard_baseline_paths("Docs") == []
     db.set_source_baseline("Docs", ["/data/b.txt", "/data/a.txt", "/data/a.txt"])
