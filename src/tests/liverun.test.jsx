@@ -179,6 +179,44 @@ describe("LiveRun — running state", () => {
     render(<LiveRun />);
     await waitFor(() => expect(screen.getByText(/elapsed/)).toBeTruthy());
   });
+
+  it("shows scanning state instead of 0% while scanning", async () => {
+    apiMocks.runStatus.mockResolvedValue({
+      ...RUNNING_STATUS,
+      overall_pct: 0,
+      files_transferred: 0,
+      bytes_transferred: 0,
+      phase: "scanning",
+      current_file: "Scanning Accounts…",
+      feed: [],
+      libraries: { Accounts: { pct: 0, phase: "scanning" } },
+    });
+    render(<LiveRun />);
+    await waitFor(() => expect(screen.getByText("Scanning")).toBeTruthy());
+    expect(screen.queryByText("%")).toBeNull();
+    expect(screen.getAllByText("Scanning Accounts…").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Scanning…").length).toBeGreaterThan(0);
+  });
+
+  it("shows live progress and written data during a large file copy", async () => {
+    apiMocks.runStatus.mockResolvedValue({
+      ...RUNNING_STATUS,
+      overall_pct: 27,
+      files_transferred: 0,
+      files_failed: 0,
+      bytes_transferred: 0,
+      bytes_done: 1073741824,
+      phase: "copying",
+      current_file: "LargeFile.bin",
+      feed: [],
+      libraries: { Accounts: { pct: 27, phase: "copying" } },
+    });
+    render(<LiveRun />);
+    await waitFor(() => expect(screen.getByText("27")).toBeTruthy());
+    expect(screen.getByText("1.00 GB")).toBeTruthy();
+    expect(screen.getAllByText(/Copying LargeFile\.bin/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Scanning")).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

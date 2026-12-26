@@ -1793,6 +1793,22 @@ select.fi {
   letter-spacing: 0;
 }
 
+.run-figure-scanning {
+  font-family: inherit;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.2;
+  padding: 8px 0 4px;
+}
+
+.run-current-file {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .run-head-meta {
   display: flex;
   align-items: center;
@@ -2863,6 +2879,22 @@ select.fi {
     transparent 76%
   );
   animation: progress-sheen 1.8s linear infinite;
+}
+
+.prog-track.is-indeterminate .prog-fill {
+  width: 35% !important;
+  margin-left: -35%;
+  transition: none;
+  animation: progress-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes progress-indeterminate {
+  0% {
+    margin-left: -35%;
+  }
+  100% {
+    margin-left: 100%;
+  }
 }
 
 .capacity-bar {

@@ -1027,11 +1027,16 @@ def _new_run_state(run_id: int, full: bool) -> dict:
         "status":            "running",
         "started_at":        datetime.now(timezone.utc).isoformat(),
         "overall_pct":       0,
+        "phase":             "preparing",
+        "current_file":      "",
         "libraries":         {},
         "files_transferred": 0,
         "files_skipped":     0,
         "files_failed":      0,
+        "files_total":       0,
         "bytes_transferred": 0,
+        "bytes_total":       0,
+        "bytes_done":        0,
         "errors":            [],
         "feed":              [],
         "speed_bps":         0,
@@ -1146,12 +1151,19 @@ async def run_backup_job(
 
                 lib_state: dict[str, Any] = {
                     "status":            "running",
+                    "phase":             "scanning",
                     "pct":               0,
                     "files_transferred": 0,
                     "files_failed":      0,
+                    "files_total":       0,
                     "bytes":             0,
+                    "bytes_total":       0,
+                    "bytes_done":        0,
                 }
-                _active_run["libraries"][label] = lib_state
+                with _run_mutex:
+                    _active_run["libraries"][label] = lib_state
+                    _active_run["phase"] = "scanning"
+                    _active_run["current_file"] = f"Scanning {label}…"
                 manifest.log(run_id, "INFO", f"Scanning {label}: {source['path']}")
                 present_paths: list[str] = []
                 scan_errors: list[dict] = []
@@ -1223,10 +1235,29 @@ async def run_backup_job(
                             f"{err_entry.get('file')}: {err_entry.get('error')}",
                         )
                     total_files = len(changed_files)
+                    total_bytes = sum(
+                        int(f.get("size") or 0) for f in changed_files
+                    )
+                    with _run_mutex:
+                        lib_state["files_total"] = total_files
+                        lib_state["bytes_total"] = total_bytes
+                        _active_run["files_total"] = (
+                            int(_active_run.get("files_total", 0)) + total_files
+                        )
+                        _active_run["bytes_total"] = (
+                            int(_active_run.get("bytes_total", 0)) + total_bytes
+                        )
 
                     if total_files == 0 and not scan_errors:
                         lib_state["status"] = "success"
+                        lib_state["phase"]  = "done"
                         lib_state["pct"]    = 100
+                        with _run_mutex:
+                            _active_run["current_file"] = ""
+                            _active_run["overall_pct"] = max(
+                                int(_active_run.get("overall_pct", 0)),
+                                round(((idx + 1) / total_sources) * 100),
+                            )
                         if (
                             _active_run.get("status") != "cancelling"
                             and not ransomware_hit
@@ -1239,8 +1270,22 @@ async def run_backup_job(
 
                     manifest.log(run_id, "INFO",
                                  f"{label}: {total_files} files to copy, {skipped} skipped")
+                    with _run_mutex:
+                        lib_state["phase"] = "copying"
 
                     speed_window = {"bytes": 0, "ts": time.monotonic()}
+                    lib_bytes_completed = 0
+                    lib_bytes_inflight = {"bytes": 0}
+                    lib_files_completed = 0
+
+                    def _library_pct() -> int:
+                        if total_bytes > 0:
+                            done = lib_bytes_completed + lib_bytes_inflight["bytes"]
+                            return max(0, min(100, round(done / total_bytes * 100)))
+                        return max(
+                            0,
+                            min(100, round(lib_files_completed / max(total_files, 1) * 100)),
+                        )
 
                     def _progress_cb(chunk_bytes: int) -> None:
                         with _run_mutex:
@@ -1252,10 +1297,32 @@ async def run_backup_job(
                                 )
                                 speed_window["bytes"] = 0
                                 speed_window["ts"]    = time.monotonic()
+                            lib_bytes_inflight["bytes"] += chunk_bytes
+                            if total_bytes > 0:
+                                lib_state["bytes_done"] = min(
+                                    lib_bytes_completed + lib_bytes_inflight["bytes"],
+                                    total_bytes,
+                                )
+                            lib_pct = _library_pct()
+                            lib_state["pct"] = lib_pct
+                            _active_run["overall_pct"] = min(
+                                100,
+                                round(((idx + lib_pct / 100) / total_sources) * 100),
+                            )
+                            _active_run["bytes_done"] = sum(
+                                int(state.get("bytes_done", 0))
+                                for state in _active_run["libraries"].values()
+                                if isinstance(state, dict)
+                            )
 
                     for f_idx, file_meta in enumerate(changed_files):
                         if _active_run.get("status") == "cancelling":
                             break
+
+                        with _run_mutex:
+                            lib_bytes_inflight["bytes"] = 0
+                            _active_run["phase"] = "copying"
+                            _active_run["current_file"] = file_meta["name"]
 
                         try:
                             backup_path = await loop.run_in_executor(
@@ -1269,10 +1336,26 @@ async def run_backup_job(
                                 key_fingerprint=syncer.key_fingerprint,
                             )
                             with _run_mutex:
+                                lib_files_completed += 1
+                                lib_bytes_completed += int(file_meta["size"])
+                                lib_bytes_inflight["bytes"] = 0
                                 lib_state["files_transferred"] += 1
                                 lib_state["bytes"] += file_meta["size"]
+                                lib_state["bytes_done"] = lib_bytes_completed
                                 _active_run["files_transferred"] += 1
                                 _active_run["bytes_transferred"] += file_meta["size"]
+                                lib_pct = _library_pct()
+                                lib_state["pct"] = lib_pct
+                                _active_run["overall_pct"] = min(
+                                    100,
+                                    round(((idx + lib_pct / 100) / total_sources) * 100),
+                                )
+                                _active_run["bytes_done"] = sum(
+                                    int(state.get("bytes_done", 0))
+                                    for state in _active_run["libraries"].values()
+                                    if isinstance(state, dict)
+                                )
+                                _active_run["current_file"] = ""
 
                                 feed_event = {
                                     "time":         datetime.now(timezone.utc).strftime("%H:%M:%S"),
@@ -1289,6 +1372,9 @@ async def run_backup_job(
                                 f"[{label}] File failed: {file_meta['name']} — {err_msg}"
                             )
                             with _run_mutex:
+                                lib_bytes_inflight["bytes"] = 0
+                                lib_state["bytes_done"] = lib_bytes_completed
+                                _active_run["current_file"] = ""
                                 lib_state["files_failed"]      += 1
                                 _active_run["files_failed"]    += 1
                                 _active_run["errors"].append({
@@ -1316,12 +1402,18 @@ async def run_backup_job(
                                 )
                                 break
 
+                    with _run_mutex:
+                        _active_run["current_file"] = ""
+                    if (
+                        lib_state["status"] not in ("circuit_broken", "failed", "cancelled")
+                        and _active_run.get("status") != "cancelling"
+                    ):
                         with _run_mutex:
-                            lib_state["pct"] = round(
-                                (f_idx + 1) / max(total_files, 1) * 100
-                            )
-                            _active_run["overall_pct"] = round(
-                                ((idx + lib_state["pct"] / 100) / total_sources) * 100
+                            lib_state["pct"] = 100
+                            lib_state["phase"] = "done"
+                            _active_run["overall_pct"] = min(
+                                100,
+                                round(((idx + 1) / total_sources) * 100),
                             )
 
                     # Flush batched manifest commits after each library
@@ -1354,6 +1446,10 @@ async def run_backup_job(
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
 
+        with _run_mutex:
+            _active_run["phase"] = "finalizing"
+            _active_run["current_file"] = ""
+
         if not ransomware_hit and _active_run.get("status") != "cancelling":
             await _retry_locked_files(run_id, cfg=cfg, syncer=syncer, manifest=manifest)
 
@@ -1374,7 +1470,20 @@ async def run_backup_job(
             if ransomware_hit:
                 final_status = "failed"
             finish_iso = datetime.now(timezone.utc).isoformat()
-            _active_run["overall_pct"] = 100
+            if final_status != "cancelled":
+                _active_run["overall_pct"] = 100
+                _active_run["bytes_done"] = _active_run.get("bytes_transferred", 0)
+                libraries = _active_run.get("libraries")
+                if isinstance(libraries, dict):
+                    for state in libraries.values():
+                        if (
+                            isinstance(state, dict)
+                            and state.get("status") in ("success", "partial")
+                        ):
+                            state["pct"] = 100
+                            state["phase"] = "done"
+            _active_run["phase"] = "done"
+            _active_run["current_file"] = ""
             if final_status == "cancelled":
                 _active_run["status"] = "cancelling"
             else:
@@ -1444,6 +1553,8 @@ async def run_backup_job(
         logger.error(f"Fatal backup error: {fatal_err}", exc_info=True)
         with _run_mutex:
             _active_run["status"]      = "failed"
+            _active_run["phase"]       = "done"
+            _active_run["current_file"] = ""
             _active_run["finished_at"] = datetime.now(timezone.utc).isoformat()
             fatal_state = dict(_active_run)
         manifest.finalize_run(run_id, fatal_state)

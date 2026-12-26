@@ -156,6 +156,64 @@ class TestRunBackupJobSuccess:
         assert run_state["files_transferred"] == 1
         assert run_state["status"] == "success"
 
+    def test_large_file_reports_progress_before_copy_completes(self, tmp_path):
+        """Progress and data written update while a large file is still copying."""
+        src = tmp_path / "source"
+        src.mkdir()
+        changed = [{
+            "name": "big.bin", "source_label": "Accounts",
+            "original_path": str(src / "big.bin"),
+            "rel_path": "big.bin", "size": 1000,
+            "mtime": 1700000000.0, "xxhash": "abc123",
+        }]
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=9)
+        syncer = _make_syncer(changed_files=changed)
+        reporter = _make_reporter()
+        observed = {}
+
+        def _fake_copy(file_meta, run_id, on_progress=None):
+            assert on_progress is not None
+            on_progress(256)
+            on_progress(256)
+            with api_module._run_mutex:
+                state = api_module._active_run
+                lib = state["libraries"]["Accounts"]
+                observed.update({
+                    "overall_pct": state["overall_pct"],
+                    "phase": state["phase"],
+                    "current_file": state["current_file"],
+                    "bytes_done": state["bytes_done"],
+                    "lib_pct": lib["pct"],
+                    "lib_phase": lib["phase"],
+                })
+            on_progress(488)
+            return "/fake/ssd/Accounts/run_9/big.bin"
+
+        syncer.copy_file.side_effect = _fake_copy
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        assert observed == {
+            "overall_pct": 51,
+            "phase": "copying",
+            "current_file": "big.bin",
+            "bytes_done": 512,
+            "lib_pct": 51,
+            "lib_phase": "copying",
+        }
+        run_state = manifest.finalize_run.call_args[0][1]
+        assert run_state["overall_pct"] == 100
+        assert run_state["bytes_done"] == 1000
+        assert run_state["phase"] == "done"
+        assert run_state["current_file"] == ""
+
     def test_scheduler_reset_missed_alert_on_success(self, tmp_path):
         src = tmp_path / "source"
         src.mkdir()

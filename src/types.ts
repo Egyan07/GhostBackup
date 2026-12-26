@@ -220,12 +220,26 @@ export interface HealthData {
 export interface RunStatus {
   status: string;
   overall_pct: number;
+  phase?: string;
+  current_file?: string;
   files_transferred: number;
   files_failed: number;
   bytes_transferred?: number;
+  bytes_done?: number;
+  files_total?: number;
+  bytes_total?: number;
   started_at?: string;
   feed: FeedItem[];
-  libraries: Record<string, { pct: number }>;
+  libraries: Record<
+    string,
+    {
+      pct: number;
+      phase?: string;
+      files_total?: number;
+      bytes_total?: number;
+      bytes_done?: number;
+    }
+  >;
 }
 
 export interface FeedItem {

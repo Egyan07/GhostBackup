@@ -78,6 +78,14 @@ export default function LiveRun() {
   const isCancelling = status?.status === "cancelling";
   const isActive = isRunning || isCancelling;
   const pct = status?.overall_pct || 0;
+  const phase = status?.phase || "";
+  const currentFile = status?.current_file || "";
+  const scanning = phase === "preparing" || phase === "scanning";
+  const isScanning = isActive && pct === 0 && scanning;
+  const liveBytes =
+    typeof status?.bytes_done === "number" && status.bytes_done > 0
+      ? status.bytes_done
+      : status?.bytes_transferred;
   const feed = status?.feed || [];
   const libs = status?.libraries || {};
 
@@ -93,9 +101,21 @@ export default function LiveRun() {
   const stats = [
     { label: "Files Transferred", value: status?.files_transferred ?? "—" },
     { label: "Files Failed", value: status?.files_failed ?? "—" },
-    { label: "Data Written", value: humanBytes(status?.bytes_transferred) },
+    { label: "Data Written", value: humanBytes(liveBytes) },
     { label: "Run Status", value: <StatusPill status={status?.status || "idle"} /> },
   ];
+
+  const emptyFeed = !isActive
+    ? { title: "No files yet", sub: "Awaiting backup activity…" }
+    : scanning
+      ? {
+          title: "Scanning source folders",
+          sub: currentFile || "Looking for changed files…",
+        }
+      : {
+          title: "Copying files",
+          sub: currentFile ? `Copying ${currentFile}…` : "Finishing backup…",
+        };
 
   return (
     <div className="flex flex-col gap-16">
@@ -107,10 +127,14 @@ export default function LiveRun() {
             <div className="card-title" style={{ marginBottom: 8 }}>
               Overall Progress
             </div>
-            <div className="run-figure">
-              {pct.toFixed(0)}
-              <span className="run-figure-unit">%</span>
-            </div>
+            {isScanning ? (
+              <div className="run-figure run-figure-scanning">Scanning</div>
+            ) : (
+              <div className="run-figure">
+                {pct.toFixed(0)}
+                <span className="run-figure-unit">%</span>
+              </div>
+            )}
             <div className="run-head-meta">
               <StatusPill status={status?.status || "idle"} />
               {elapsed && <span className="mono text-xs text-tertiary">{elapsed}</span>}
@@ -122,6 +146,19 @@ export default function LiveRun() {
                   ) : (
                     " · 0 errors"
                   )}
+                </span>
+              )}
+              {isActive && scanning && (
+                <span
+                  className="mono text-xs text-tertiary run-current-file"
+                  title={currentFile || "Scanning source folders"}
+                >
+                  {currentFile || "Scanning source folders…"}
+                </span>
+              )}
+              {isActive && !scanning && currentFile && (
+                <span className="mono text-xs text-tertiary run-current-file" title={currentFile}>
+                  Copying {currentFile}…
                 </span>
               )}
             </div>
@@ -164,10 +201,10 @@ export default function LiveRun() {
           </div>
         </div>
 
-        <div className="prog-track prog-track-lg">
+        <div className={`prog-track prog-track-lg ${isScanning ? "is-indeterminate" : ""}`}>
           <div
             className={`prog-fill ${isActive ? "is-active" : ""}`}
-            style={{ width: `${pct}%` }}
+            style={{ width: isScanning ? "35%" : `${pct}%` }}
           />
         </div>
       </section>
@@ -184,20 +221,28 @@ export default function LiveRun() {
             </div>
           ) : (
             <div className="panel-block">
-              {Object.entries(libs).map(([name, lib]) => (
-                <div className="lib-row" key={name}>
-                  <div className="lib-row-head">
-                    <span className="lib-row-name">{name}</span>
-                    <span className="mono text-xs text-tertiary">{lib.pct || 0}%</span>
+              {Object.entries(libs).map(([name, lib]) => {
+                const libScanning = isActive && lib.phase === "scanning";
+                const libIndeterminate = libScanning && !lib.pct;
+                return (
+                  <div className="lib-row" key={name}>
+                    <div className="lib-row-head">
+                      <span className="lib-row-name">{name}</span>
+                      <span className="mono text-xs text-tertiary">
+                        {libScanning ? "Scanning…" : `${lib.pct || 0}%`}
+                      </span>
+                    </div>
+                    <div className={`prog-track ${libIndeterminate ? "is-indeterminate" : ""}`}>
+                      <div
+                        className={`prog-fill ${lib.pct === 100 ? "success" : isActive ? "is-active" : ""}`}
+                        style={{
+                          width: libIndeterminate ? "35%" : `${lib.pct || 0}%`,
+                        }}
+                      />
+                    </div>
                   </div>
-                  <div className="prog-track">
-                    <div
-                      className={`prog-fill ${lib.pct === 100 ? "success" : isActive ? "is-active" : ""}`}
-                      style={{ width: `${lib.pct || 0}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -225,8 +270,8 @@ export default function LiveRun() {
         <div className="scroll-panel">
           {feed.length === 0 ? (
             <div className="empty">
-              <div className="empty-icon">No files yet</div>
-              Awaiting backup activity…
+              <div className="empty-icon">{emptyFeed.title}</div>
+              {emptyFeed.sub}
             </div>
           ) : (
             feed.map((f, i) => (
