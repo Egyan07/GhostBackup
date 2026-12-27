@@ -161,7 +161,7 @@ export default function RestoreUI() {
     const pollProgress = async () => {
       try {
         const p = await api.restoreStatus();
-        if (!stopped && p) setRestoreProgress(p);
+        if (!stopped && p && p.active) setRestoreProgress(p);
       } catch {
         // Progress polling is best-effort. The restore request still reports the result.
       }

@@ -522,6 +522,34 @@ describe("RestoreUI — restore result", () => {
     await waitFor(() => expect(screen.queryByTestId("restore-progress")).toBeNull());
     expect(screen.getByText(/Restore complete/)).toBeTruthy();
   });
+
+  it("ignores finished progress from a previous restore while starting again", async () => {
+    let resolveRestore;
+    apiMocks.restore.mockReturnValue(
+      new Promise((resolve) => {
+        resolveRestore = resolve;
+      })
+    );
+    apiMocks.restoreStatus.mockResolvedValue({
+      active: false,
+      status: "success",
+      bytes_done: 1000 * 1024 * 1024,
+      bytes_total: 1000 * 1024 * 1024,
+      overall_pct: 100,
+    });
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText("(enabled)")).toBeTruthy());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dry-run mode" }));
+    await waitFor(() => expect(screen.getByText("Restore Files")).toBeTruthy());
+    fireEvent.click(screen.getByText("Documents"));
+    await waitFor(() => expect(screen.getByText("Restore Files").disabled).toBe(false));
+    fireEvent.click(screen.getByText("Restore Files"));
+    await waitFor(() => expect(screen.getByTestId("restore-progress")).toBeTruthy());
+    expect(screen.getByText("Restoring files…")).toBeTruthy();
+    expect(screen.queryByText(/100%/)).toBeNull();
+    resolveRestore({ files_count: 1, dry_run: false, destination: "/tmp" });
+    await waitFor(() => expect(screen.queryByTestId("restore-progress")).toBeNull());
+  });
 });
 
 describe("RestoreUI — warning banner", () => {

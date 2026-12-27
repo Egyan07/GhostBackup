@@ -399,7 +399,7 @@ async def lifespan(app: FastAPI):
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
-app = FastAPI(title="GhostBackup API", version="4.1.1", lifespan=lifespan)
+app = FastAPI(title="GhostBackup API", version="4.1.2", lifespan=lifespan)
 
 app.state.limiter = _limiter
 app.add_exception_handler(RateLimitExceeded, lambda req, exc: Response(
@@ -2552,6 +2552,15 @@ async def update_config(req: ConfigUpdateRequest,
     return response
 
 
+def _sync_watcher_after_source_change(cfg: ConfigManager, watcher: Optional[FileWatcher]) -> None:
+    if not watcher:
+        return
+    if cfg.watcher_enabled:
+        watcher.reload_sources()
+    elif watcher.is_running:
+        watcher.stop()
+
+
 @app.post("/config/sites")
 async def add_site(req: SiteRequest,
                    cfg: ConfigManager = Depends(provide_config),
@@ -2560,8 +2569,7 @@ async def add_site(req: SiteRequest,
         source = cfg.add_site(req.model_dump(exclude_none=True))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if watcher:
-        watcher.reload_sources()
+    _sync_watcher_after_source_change(cfg, watcher)
     return {"message": "Source added", "source": source, "config": cfg.to_dict_safe()}
 
 
@@ -2590,8 +2598,7 @@ async def update_site(site_name: str, req: SiteUpdateRequest,
         if "not found" in str(exc):
             raise HTTPException(404, f"Source '{site_name}' not found") from exc
         raise HTTPException(400, str(exc)) from exc
-    if watcher:
-        watcher.reload_sources()
+    _sync_watcher_after_source_change(cfg, watcher)
     return {"message": "Source updated", "source": source}
 
 
@@ -2602,8 +2609,7 @@ async def remove_site(site_name: str,
     removed = cfg.remove_site(site_name)
     if not removed:
         raise HTTPException(404, f"Source '{site_name}' not found")
-    if watcher:
-        watcher.reload_sources()
+    _sync_watcher_after_source_change(cfg, watcher)
     return {"message": "Source removed", "config": cfg.to_dict_safe()}
 
 

@@ -4,6 +4,15 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.1.2 — Restore Progress and Watcher Fix
+
+### Fixed
+- **Repeat restore progress.** Starting a second restore no longer shows the previous restore's 100% progress before the new restore begins. The panel shows "Restoring files…" until live progress arrives.
+- **Stopped watcher stays stopped.** Adding, changing or removing a source folder no longer starts the file watcher when the saved watcher setting is off. If the watcher was running while off, a source change now stops it.
+
+### Tests
+- 766 backend tests, 345 frontend tests and 133 Electron tests.
+
 ## v4.1.1 — Live Progress and Startup Polish
 
 ### Added

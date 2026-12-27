@@ -5,7 +5,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/Egyan07/GhostBackup/ci.yml?label=CI)](https://github.com/Egyan07/GhostBackup/actions)
 [![License](https://img.shields.io/github/license/Egyan07/GhostBackup)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
-[![Total tests](https://img.shields.io/badge/total%20tests-1276-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
+[![Total tests](https://img.shields.io/badge/total%20tests-1279-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
 
 GhostBackup is an encrypted backup app for Windows. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
 
@@ -140,8 +140,8 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (764) | `pytest backend/tests -v` |
-| Frontend tests (344) | `npm run test:frontend` |
+| Backend tests (766) | `pytest backend/tests -v` |
+| Frontend tests (345) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
 | Console UI build | `npm run build:console` |

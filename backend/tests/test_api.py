@@ -387,10 +387,41 @@ class TestConfig:
         assert r.json()["config"]["sources"] == []
         api_module._watcher.reload_sources.assert_called()
 
-    def test_remove_site_returns_404_when_missing(self, client):
-        import api as api_module
-        api_module._config.remove_site.return_value = False
-        assert client.delete("/config/sites/Missing").status_code == 404
+    def test_remove_site_returns_404_when_missing(self, client):
+        import api as api_module
+        api_module._config.remove_site.return_value = False
+        assert client.delete("/config/sites/Missing").status_code == 404
+
+    def test_source_changes_do_not_start_disabled_watcher(self, client):
+        import api as api_module
+        api_module._config.watcher_enabled = False
+        api_module._watcher.is_running = False
+        api_module._config.add_site.return_value = {
+            "label": "Accounts", "path": "/data/accounts", "enabled": True,
+        }
+        api_module._config.update_site.return_value = {
+            "label": "Accounts", "path": "/data/accounts", "enabled": False,
+        }
+        api_module._config.remove_site.return_value = True
+        assert client.post(
+            "/config/sites", json={"label": "Accounts", "path": "/data/accounts", "enabled": True}
+        ).status_code == 200
+        assert client.patch("/config/sites/Accounts", json={"enabled": False}).status_code == 200
+        assert client.delete("/config/sites/Accounts").status_code == 200
+        api_module._watcher.reload_sources.assert_not_called()
+        api_module._watcher.stop.assert_not_called()
+
+    def test_source_change_stops_running_watcher_when_disabled(self, client):
+        import api as api_module
+        api_module._config.watcher_enabled = False
+        api_module._watcher.is_running = True
+        api_module._config.update_site.return_value = {
+            "label": "Accounts", "path": "/data/accounts", "enabled": False,
+        }
+        r = client.patch("/config/sites/Accounts", json={"enabled": False})
+        assert r.status_code == 200
+        api_module._watcher.reload_sources.assert_not_called()
+        api_module._watcher.stop.assert_called_once()
 
 
 class TestConfigValidation:
