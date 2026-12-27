@@ -349,10 +349,12 @@ class TestManifestChunkBookkeeping:
         manifest.flush()
         rows = manifest.get_files(run1)
         assert rows[0]["storage_format"] == "chunked"
+        manifest.finalize_run(run1, {"status": "success"})
         run2 = manifest.create_run(full_backup=False)
         assert run2 is not None
         manifest.record_file(run2, dict(meta, xxhash="h2"), "/ssd/run_2/a.bin")
         manifest.flush()
+        manifest.finalize_run(run2, {"status": "success"})
         old = manifest.get_backup_files_for_prune("Docs", "2999-01-01")
         assert len(old) == 1
         assert old[0]["storage_format"] == "chunked"
