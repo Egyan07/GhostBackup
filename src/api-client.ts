@@ -219,6 +219,8 @@ export const api = {
     use_original_path?: boolean;
     mode?: "snapshot" | "changed";
   }) => request("POST", "/restore", body) as Promise<RestoreResult>,
+  restoreStatus: () =>
+    request("GET", "/restore/status") as Promise<import("./types").RestoreProgress>,
 
   // Config
   getConfig: () => request("GET", "/config") as Promise<BackupConfig>,

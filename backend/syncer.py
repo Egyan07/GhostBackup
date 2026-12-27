@@ -153,17 +153,30 @@ class _CryptoHelper:
 
     # ── Decrypt (auto-detects streaming vs legacy Fernet) ─────────────────
 
-    def decrypt_to(self, src_path: Path, dst_path: Path) -> None:
+    def decrypt_to(
+        self,
+        src_path: Path,
+        dst_path: Path,
+        on_progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
         """Decrypt a backup file to *dst_path*, auto-detecting format."""
         if self._is_stream_format(src_path):
-            self._decrypt_stream(src_path, dst_path)
+            self._decrypt_stream(src_path, dst_path, on_progress)
         else:
             # Legacy Fernet format — must load entire file
             if self._fernet is None:
                 raise RuntimeError("Fernet decryption not initialised")
-            dst_path.write_bytes(self._fernet.decrypt(src_path.read_bytes()))
+            plaintext = self._fernet.decrypt(src_path.read_bytes())
+            dst_path.write_bytes(plaintext)
+            if on_progress:
+                on_progress(len(plaintext))
 
-    def _decrypt_stream(self, src_path: Path, dst_path: Path) -> None:
+    def _decrypt_stream(
+        self,
+        src_path: Path,
+        dst_path: Path,
+        on_progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
         if self._aesgcm is None:
             raise RuntimeError("AESGCM decryption not initialised")
         with open(src_path, "rb") as fin, open(dst_path, "wb") as fout:
@@ -186,7 +199,10 @@ class _CryptoHelper:
                 ciphertext = fin.read(ct_len)
                 if len(ciphertext) < ct_len:
                     raise ValueError("Truncated chunk in encrypted file")
-                fout.write(self._aesgcm.decrypt(nonce, ciphertext, None))
+                plaintext = self._aesgcm.decrypt(nonce, ciphertext, None)
+                fout.write(plaintext)
+                if on_progress:
+                    on_progress(len(plaintext))
 
     # ── Streaming verify (decrypt + hash without buffering entire file) ───
 
@@ -859,7 +875,16 @@ class LocalSyncer:
                             src, tmp_dest, rel_path, on_progress
                         )
                     elif self._crypto.enabled:
-                        self._crypto.decrypt_to(src, tmp_dest)
+                        if on_progress:
+                            progress_cb = on_progress
+                            rel_name = str(rel_path)
+
+                            def _report_bytes(n: int, name: str = rel_name) -> None:
+                                progress_cb(name, n)
+
+                            self._crypto.decrypt_to(src, tmp_dest, _report_bytes)
+                        else:
+                            self._crypto.decrypt_to(src, tmp_dest)
                     else:
                         with open(_extended_path(src), "rb") as fsrc, \
                              open(_extended_path(tmp_dest), "wb") as fdst:

@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   getRun: vi.fn(),
   getRunFiles: vi.fn(),
   restore: vi.fn(),
+  restoreStatus: vi.fn(),
 }));
 
 vi.mock("../api-client", () => ({
@@ -17,6 +18,7 @@ vi.mock("../api-client", () => ({
     getRun: apiMocks.getRun,
     getRunFiles: apiMocks.getRunFiles,
     restore: apiMocks.restore,
+    restoreStatus: apiMocks.restoreStatus,
   },
 }));
 
@@ -104,6 +106,11 @@ beforeEach(() => {
     files: [],
     dry_run: true,
     destination: "/tmp",
+  });
+  apiMocks.restoreStatus.mockResolvedValue({
+    active: false,
+    status: "idle",
+    overall_pct: 0,
   });
 });
 // ---------------------------------------------------------------------------
@@ -481,6 +488,39 @@ describe("RestoreUI — restore result", () => {
     await waitFor(() =>
       expect(screen.getByTestId("err-banner").textContent).toBe("restore failed")
     );
+  });
+
+  it("shows live restore progress while a restore is running", async () => {
+    let resolveRestore;
+    apiMocks.restore.mockReturnValue(
+      new Promise((resolve) => {
+        resolveRestore = resolve;
+      })
+    );
+    apiMocks.restoreStatus.mockResolvedValue({
+      active: true,
+      status: "running",
+      phase: "restoring",
+      current_file: "Clients/big.bin",
+      bytes_done: 500 * 1024 * 1024,
+      bytes_total: 1000 * 1024 * 1024,
+      overall_pct: 50,
+    });
+    render(<RestoreUI />);
+    await waitFor(() => expect(screen.getByText("(enabled)")).toBeTruthy());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dry-run mode" }));
+    await waitFor(() => expect(screen.getByText("Restore Files")).toBeTruthy());
+    fireEvent.click(screen.getByText("Documents"));
+    await waitFor(() => expect(screen.getByText("Restore Files").disabled).toBe(false));
+    fireEvent.click(screen.getByText("Restore Files"));
+    await waitFor(() => expect(screen.getByTestId("restore-progress")).toBeTruthy());
+    expect(screen.getByText("Restoring files 50%")).toBeTruthy();
+    expect(screen.getByText("Clients/big.bin")).toBeTruthy();
+    expect(screen.getByText(/500\.0 MB/)).toBeTruthy();
+    expect(screen.getByText("Restoring…")).toBeTruthy();
+    resolveRestore({ files_count: 1, dry_run: false, destination: "/tmp" });
+    await waitFor(() => expect(screen.queryByTestId("restore-progress")).toBeNull());
+    expect(screen.getByText(/Restore complete/)).toBeTruthy();
   });
 });
 

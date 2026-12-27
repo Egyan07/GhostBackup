@@ -28,11 +28,20 @@ export default function Dashboard() {
     }
   }, []);
 
+  const activeRunning =
+    data?.active_run?.status === "running" || data?.active_run?.status === "cancelling";
+
   useEffect(() => {
     load();
     const id = setInterval(load, 15000);
     return () => clearInterval(id);
   }, [load]);
+
+  useEffect(() => {
+    if (!activeRunning) return;
+    const id = setInterval(load, 1000);
+    return () => clearInterval(id);
+  }, [activeRunning, load]);
 
   const runVerify = async () => {
     setVerifyBusy(true);
@@ -92,6 +101,23 @@ export default function Dashboard() {
   ];
 
   const activeBusy = active?.status === "running" || active?.status === "cancelling";
+  const activePhase = active?.phase || "";
+  const activeScanning =
+    activeBusy &&
+    (activePhase === "preparing" || activePhase === "scanning") &&
+    !active?.overall_pct;
+  const activePct = active?.overall_pct || 0;
+  const activeLabel =
+    active?.status === "cancelling"
+      ? "Cancelling backup"
+      : activeScanning
+        ? "Scanning files"
+        : "Backup in progress";
+  const activeMeta = activeScanning
+    ? active?.current_file || "Checking source folders…"
+    : active?.current_file
+      ? `Copying ${active.current_file}`
+      : `${active?.files_transferred ?? 0} files`;
 
   return (
     <div className="flex flex-col gap-16">
@@ -114,13 +140,20 @@ export default function Dashboard() {
           <div className="run-band-head">
             <span className="run-band-state">
               <span className="run-band-pulse" />
-              {active?.status === "cancelling" ? "Cancelling backup" : "Backup in progress"}
+              {activeLabel}
             </span>
-            <span className="mono run-band-pct">{active.overall_pct?.toFixed(0)}%</span>
-            <span className="run-band-meta mono">{active.files_transferred} files</span>
+            <span className="mono run-band-pct">
+              {activeScanning ? "Scanning" : `${activePct.toFixed(0)}%`}
+            </span>
+            <span className="run-band-meta mono run-current-file" title={activeMeta}>
+              {activeMeta}
+            </span>
           </div>
-          <div className="prog-track">
-            <div className="prog-fill is-active" style={{ width: `${active.overall_pct || 0}%` }} />
+          <div className={`prog-track ${activeScanning ? "is-indeterminate" : ""}`}>
+            <div
+              className="prog-fill is-active"
+              style={{ width: activeScanning ? "35%" : `${activePct}%` }}
+            />
           </div>
         </section>
       )}

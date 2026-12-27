@@ -354,6 +354,32 @@ def test_restore_to_original_location(tmp_path):
     assert original.read_bytes() == b"invoice-data"
 
 
+def test_restore_encrypted_file_reports_progress(tmp_path):
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key()
+    cfg = _make_config(encryption_key=key)
+    syncer = LocalSyncer(config=cfg, manifest=_make_manifest())
+    content = b"secret invoice data " * 400
+    src = _write(tmp_path / "source", "enc.bin", content)
+    backup = tmp_path / "ssd" / "enc.bin.enc"
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    syncer._crypto.encrypt_chunks(src, backup, chunk_bytes=1024)
+    dest = tmp_path / "restored"
+    calls: list[tuple[str, int]] = []
+
+    result = syncer.restore_files(
+        [{"backup_path": str(backup), "name": "enc.bin"}],
+        str(dest),
+        on_progress=lambda path, size: calls.append((path, size)),
+    )
+
+    assert result["restored"] == 1
+    assert (dest / "enc.bin").read_bytes() == content
+    assert sum(size for _, size in calls) == len(content)
+    assert calls[0][0] == "enc.bin"
+
+
 def test_restore_to_original_location_skips_existing_file(tmp_path):
     backup = _write(tmp_path / "ssd", "invoice.xlsx", b"new")
     original = _write(tmp_path / "source", "invoice.xlsx", b"old")

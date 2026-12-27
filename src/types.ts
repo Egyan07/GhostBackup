@@ -190,8 +190,28 @@ export interface DashboardProtection {
 export interface ActiveRun {
   status: string;
   overall_pct: number;
+  phase?: string;
+  current_file?: string;
   files_transferred: number;
   files_failed?: number;
+  bytes_done?: number;
+  bytes_total?: number;
+  files_total?: number;
+}
+
+export interface RestoreProgress {
+  active: boolean;
+  status: string;
+  phase?: string;
+  current_file?: string;
+  files_total?: number;
+  bytes_total?: number;
+  bytes_done?: number;
+  overall_pct?: number;
+  restored?: number;
+  failed?: number;
+  skipped?: number;
+  error?: string;
 }
 
 export interface SsdStorage {

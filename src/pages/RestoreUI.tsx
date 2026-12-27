@@ -4,7 +4,14 @@ import StatusPill from "../components/StatusPill";
 import ErrBanner from "../components/ErrBanner";
 import LoadingState from "../components/LoadingState";
 import Icon from "../components/Icon";
-import type { RunSummary, RestoreResult, RunFile, CloudStatus } from "../types";
+import type { RunSummary, RestoreResult, RunFile, CloudStatus, RestoreProgress } from "../types";
+
+function formatBytes(bytes?: number): string {
+  if (!bytes) return "0 MB";
+  const gb = bytes / 1024 ** 3;
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+}
 
 export default function RestoreUI() {
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -27,6 +34,7 @@ export default function RestoreUI() {
   const [filesLoading, setFilesLoading] = useState(false);
   const [fileSearch, setFileSearch] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
+  const [restoreProgress, setRestoreProgress] = useState<RestoreProgress | null>(null);
 
   useEffect(() => {
     api
@@ -146,6 +154,31 @@ export default function RestoreUI() {
     setRestoring(true);
     setResult(null);
     setError(null);
+    setRestoreProgress(null);
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    let stopped = false;
+    const pollProgress = async () => {
+      try {
+        const p = await api.restoreStatus();
+        if (!stopped && p) setRestoreProgress(p);
+      } catch {
+        // Progress polling is best-effort. The restore request still reports the result.
+      }
+    };
+    const stopPolling = () => {
+      stopped = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    if (!dry) {
+      await pollProgress();
+      timer = setInterval(pollProgress, 500);
+    }
+
     try {
       const payload = {
         run_id: sel.id,
@@ -164,11 +197,14 @@ export default function RestoreUI() {
                 throw new Error("Cloud restore is not available");
               })()
           : await api.restore(payload);
+      stopPolling();
       setResult(r);
     } catch (e) {
       setError(e as Error);
     } finally {
+      stopPolling();
       setRestoring(false);
+      setRestoreProgress(null);
     }
   };
 
@@ -179,6 +215,9 @@ export default function RestoreUI() {
   const filteredFiles = fileSearch
     ? files.filter((f) => f.name.toLowerCase().includes(fileSearch.toLowerCase()))
     : files;
+  const progressPct = Math.max(0, Math.min(100, Math.round(restoreProgress?.overall_pct || 0)));
+  const progressCurrent = restoreProgress?.current_file || "";
+  const progressHasBytes = !!restoreProgress?.bytes_done && !!restoreProgress?.bytes_total;
 
   return (
     <div className="flex flex-col gap-16">
@@ -569,13 +608,49 @@ export default function RestoreUI() {
           </div>
         )}
 
+        {restoring && !dry && (
+          <div className="restore-progress" data-testid="restore-progress" aria-live="polite">
+            <div className="restore-progress-head">
+              <span className="semibold text-primary">
+                {progressPct > 0 ? `Restoring files ${progressPct}%` : "Restoring files…"}
+              </span>
+              {progressHasBytes && (
+                <span className="mono text-xs text-tertiary">
+                  {formatBytes(restoreProgress?.bytes_done)} /{" "}
+                  {formatBytes(restoreProgress?.bytes_total)}
+                </span>
+              )}
+            </div>
+            <div className={`prog-track ${progressPct > 0 ? "" : "is-indeterminate"}`}>
+              <div
+                className={`prog-fill ${progressPct >= 100 ? "success" : "is-active"}`}
+                style={{ width: progressPct > 0 ? `${progressPct}%` : "35%" }}
+              />
+            </div>
+            {progressCurrent && (
+              <div
+                className="mono text-xs text-tertiary restore-current-file"
+                title={progressCurrent}
+              >
+                {progressCurrent}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="restore-actions">
           <button
             className={`btn ${dry ? "btn-secondary" : "btn-primary"}`}
             onClick={doRestore}
             disabled={restoring || !sel || !selLib || (!original && !dest.trim())}
           >
-            {restoring ? "Running…" : dry ? "Run Dry-Run Preview" : "Restore Files"}
+            {restoring
+              ? dry
+                ? "Running…"
+                : "Restoring…"
+              : dry
+                ? "Run Dry-Run Preview"
+                : "Restore Files"}
           </button>
         </div>
       </section>

@@ -207,6 +207,24 @@ describe("Dashboard — active run banner", () => {
     render(<Dashboard />);
     await waitFor(() => expect(screen.queryByText(/Backup in progress/)).toBeNull());
   });
+
+  it("shows scanning state instead of 0% during scan", async () => {
+    apiMocks.dashboard.mockResolvedValue({
+      ...BASE_DATA,
+      active_run: {
+        status: "running",
+        overall_pct: 0,
+        phase: "scanning",
+        current_file: "Accounts/photos",
+        files_transferred: 0,
+      },
+    });
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByText("Scanning files")).toBeTruthy());
+    expect(screen.getByText("Scanning")).toBeTruthy();
+    expect(screen.getByText("Accounts/photos")).toBeTruthy();
+    expect(screen.queryByText(/Backup in progress/)).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

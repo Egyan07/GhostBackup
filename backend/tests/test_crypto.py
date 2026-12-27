@@ -104,6 +104,20 @@ class TestRoundTrip:
         assert len(calls) > 0
         assert calls[0] > 0
 
+    def test_decrypt_progress_callback_called(self, crypto, tmp_path):
+        plaintext = b"x" * 5000
+        src = tmp_path / "data.bin"
+        src.write_bytes(plaintext)
+        enc = tmp_path / "data.bin.enc"
+        out = tmp_path / "data.bin.dec"
+        crypto.encrypt_chunks(src, enc, chunk_bytes=1024)
+
+        calls = []
+        crypto.decrypt_to(enc, out, on_progress=calls.append)
+
+        assert out.read_bytes() == plaintext
+        assert sum(calls) == len(plaintext)
+
     def test_decrypt_bytes_round_trip(self, crypto):
         plaintext = b"test payload"
         from cryptography.fernet import Fernet

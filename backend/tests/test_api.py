@@ -571,11 +571,64 @@ class TestRestore:
         data = r.json()
         assert data["files_to_restore"] == 1
         assert data["files"][0]["name"] == "new.xlsx"
-        api_module._manifest.get_files.assert_called_once_with(
-            2, library="Clients", subfolder=None
-        )
-        api_module._manifest.get_snapshot_files.assert_not_called()
-
+        api_module._manifest.get_files.assert_called_once_with(
+            2, library="Clients", subfolder=None
+        )
+        api_module._manifest.get_snapshot_files.assert_not_called()
+
+    def test_restore_reports_live_progress_and_finishes_done(self, client, tmp_path):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {"run_id": 3, "status": "success"}
+        api_module._manifest.get_snapshot_files.return_value = [
+            {"name": "big.bin", "size": 1000, "backup_path": "/ssd/big.bin"}
+        ]
+        observed = {}
+
+        def _fake_restore(files, destination, overwrite=False,
+                          use_original_path=False, on_progress=None):
+            assert on_progress is not None
+            on_progress("Docs/big.bin", 250)
+            with api_module._restore_state_lock:
+                observed.update(dict(api_module._restore_state))
+            on_progress("Docs/big.bin", 250)
+            return {"restored": 1, "skipped": 0, "failed": 0, "errors": []}
+
+        api_module._syncer.restore_files.side_effect = _fake_restore
+        r = client.post("/restore", json={
+            "run_id": 3, "library": "Docs",
+            "destination": str(tmp_path / "restore"), "dry_run": False,
+        })
+        assert r.status_code == 200
+        assert observed["active"] is True
+        assert observed["phase"] == "restoring"
+        assert observed["overall_pct"] == 25
+        assert observed["bytes_done"] == 250
+        assert observed["bytes_total"] == 1000
+        assert observed["current_file"] == "Docs/big.bin"
+        status = client.get("/restore/status").json()
+        assert status["active"] is False
+        assert status["status"] == "success"
+        assert status["overall_pct"] == 100
+        assert status["restored"] == 1
+        assert status["current_file"] == ""
+
+    def test_restore_failure_marks_progress_failed(self, client, tmp_path):
+        import api as api_module
+        api_module._manifest.get_run.return_value = {"run_id": 3, "status": "success"}
+        api_module._manifest.get_snapshot_files.return_value = [
+            {"name": "big.bin", "size": 1000, "backup_path": "/ssd/big.bin"}
+        ]
+        api_module._syncer.restore_files.side_effect = RuntimeError("disk full")
+        r = client.post("/restore", json={
+            "run_id": 3, "library": "Docs",
+            "destination": str(tmp_path / "restore"), "dry_run": False,
+        })
+        assert r.status_code == 500
+        status = client.get("/restore/status").json()
+        assert status["active"] is False
+        assert status["status"] == "failed"
+        assert "disk full" in status["error"]
+
     def test_run_files_default_to_snapshot_and_accept_changed_mode(self, client):
         import api as api_module
         api_module._manifest.get_snapshot_files.return_value = [{"name": "old.xlsx"}]

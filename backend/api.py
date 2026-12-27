@@ -85,6 +85,26 @@ _run_in_progress: bool = False  # true until the run worker has fully exited
 _RUN_ACTIVE_STATUSES = ("running", "cancelling")
 _run_mutex:  threading.Lock = threading.Lock()  # protects _active_run mutations from thread pool
 _restore_active = False
+_restore_state_lock: threading.Lock = threading.Lock()
+_restore_state: dict[str, Any] = {
+    "active": False,
+    "status": "idle",
+    "phase": "idle",
+    "current_file": "",
+    "files_total": 0,
+    "bytes_total": 0,
+    "bytes_done": 0,
+    "overall_pct": 0,
+    "started_at": None,
+    "finished_at": None,
+    "source": None,
+    "run_id": None,
+    "destination": "",
+    "restored": 0,
+    "failed": 0,
+    "skipped": 0,
+    "error": "",
+}
 _cloud_state: dict[str, Any] = {
     "syncing": False,
     "started_at": None,
@@ -1019,6 +1039,84 @@ def _require_cloud_restore(cfg: ConfigManager, syncer: Optional[LocalSyncer]) ->
     if not status["engine_available"] or not status["configured"] or not status["encryption_ok"]:
         raise HTTPException(400, status["reason"] or "Cloud restore is not configured")
     return status
+
+
+def _start_restore_progress(
+    files: list[dict], destination: str, source: str, run_id: int
+) -> None:
+    with _restore_state_lock:
+        _restore_state.update({
+            "active": True,
+            "status": "running",
+            "phase": "restoring",
+            "current_file": "",
+            "files_total": len(files),
+            "bytes_total": sum(int(f.get("size") or 0) for f in files),
+            "bytes_done": 0,
+            "overall_pct": 0,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "finished_at": None,
+            "source": source,
+            "run_id": run_id,
+            "destination": destination,
+            "restored": 0,
+            "failed": 0,
+            "skipped": 0,
+            "error": "",
+        })
+
+
+def _restore_progress_callback() -> Any:
+    def _cb(rel_path: str, chunk_bytes: int) -> None:
+        with _restore_state_lock:
+            if not _restore_state.get("active"):
+                return
+            if rel_path:
+                _restore_state["current_file"] = rel_path
+            if chunk_bytes:
+                done = int(_restore_state.get("bytes_done", 0) or 0) + int(chunk_bytes)
+                _restore_state["bytes_done"] = done
+                total = int(_restore_state.get("bytes_total", 0) or 0)
+                if total > 0:
+                    _restore_state["overall_pct"] = max(
+                        0, min(99, round(done / total * 100))
+                    )
+    return _cb
+
+
+def _finish_restore_progress(
+    result: Optional[dict] = None, error: Optional[str] = None
+) -> None:
+    with _restore_state_lock:
+        _restore_state.update({
+            "active": False,
+            "phase": "done",
+            "current_file": "",
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        })
+        if error is not None:
+            _restore_state["status"] = "failed"
+            _restore_state["error"] = error
+            return
+        data = result or {}
+        restored = int(data.get("restored", 0) or 0)
+        failed = int(data.get("failed", 0) or 0)
+        skipped = int(data.get("skipped", 0) or 0)
+        if failed and not restored and not skipped:
+            status = "failed"
+        elif failed:
+            status = "partial"
+        else:
+            status = "success"
+        _restore_state.update({
+            "status": status,
+            "restored": restored,
+            "failed": failed,
+            "skipped": skipped,
+            "overall_pct": 100,
+            "bytes_done": int(_restore_state.get("bytes_total", 0) or 0),
+            "error": "",
+        })
 
 
 def _new_run_state(run_id: int, full: bool) -> dict:
@@ -2106,6 +2204,7 @@ async def restore_from_cloud(
     if _restore_active:
         raise HTTPException(409, "A restore operation is already in progress")
     _restore_active = True
+    _start_restore_progress(files, dest_label, "cloud", req.run_id)
     loop = asyncio.get_running_loop()
     try:
         result = await loop.run_in_executor(
@@ -2115,12 +2214,14 @@ async def restore_from_cloud(
                 req.destination or "",
                 overwrite=req.overwrite,
                 use_original_path=req.use_original_path,
+                on_progress=_restore_progress_callback(),
             ),
         )
         manifest.record_drill(
             restore_run_id=req.run_id,
             notes=f"Cloud restore of run #{req.run_id} to {dest_label}",
         )
+        _finish_restore_progress(result)
         skipped = result.get("skipped", 0)
         message = (
             f"Cloud restore complete — {result.get('restored', 0)} files "
@@ -2141,6 +2242,7 @@ async def restore_from_cloud(
             "errors": result.get("errors", []),
         }
     except Exception as exc:
+        _finish_restore_progress(error=str(exc))
         raise HTTPException(500, f"Cloud restore failed: {exc}")
     finally:
         _restore_active = False
@@ -2511,6 +2613,12 @@ async def get_config_audit(limit: int = Query(default=100, ge=1, le=1000),
     return manifest.get_config_audit(limit=limit)
 
 
+@app.get("/restore/status")
+async def get_restore_status():
+    with _restore_state_lock:
+        return dict(_restore_state)
+
+
 @app.post("/restore")
 @_limiter.limit("5/minute")
 async def restore(request: Request, req: RestoreRequest, background_tasks: BackgroundTasks,
@@ -2586,6 +2694,7 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
     if _restore_active:
         raise HTTPException(409, "A restore operation is already in progress")
     _restore_active = True
+    _start_restore_progress(files, dest_label, "local", req.run_id)
 
     loop = asyncio.get_running_loop()
     try:
@@ -2593,12 +2702,14 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
             None, lambda: syncer.restore_files(
                 files, req.destination or "", overwrite=req.overwrite,
                 use_original_path=req.use_original_path,
+                on_progress=_restore_progress_callback(),
             )
         )
         manifest.record_drill(
             restore_run_id=req.run_id,
             notes=f"Restore of run #{req.run_id} to {dest_label}",
         )
+        _finish_restore_progress(result)
         skipped = result.get("skipped", 0)
         message = (
             f"Restore complete — {result.get('restored', 0)} files "
@@ -2619,6 +2730,7 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
             "errors":        result.get("errors", []),
         }
     except Exception as e:
+        _finish_restore_progress(error=str(e))
         raise HTTPException(500, f"Restore failed: {e}")
     finally:
         _restore_active = False
