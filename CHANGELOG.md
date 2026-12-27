@@ -4,6 +4,24 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.1.1 — Live Progress and Startup Polish
+
+### Added
+- **Live backup progress.** Backup now shows Scanning first, then live percent, data written and the current file during large copies. It no longer sits at 0% while files copy.
+- **Live restore progress.** Restore now shows percent, bytes written, the current file and a moving progress bar while it runs. Cloud restore uses the same panel.
+- **Animated startup screen and light title bar.** GhostBackup opens with the animated GhostBackup splash, and the Windows title bar uses the light theme without a menu bar.
+
+### Fixed
+- **Dashboard progress banner.** The active backup banner shows Scanning or the current file and refreshes every second while a backup runs.
+- **Failed runs in history.** Failed, cancelled and interrupted runs no longer appear in version history, latest files or restore lists.
+- **Encryption salt status and drive refresh.** Settings reports when the custom HKDF salt is active, and the backup configuration page refreshes drive status correctly.
+
+### Tests
+- 764 backend tests, 344 frontend tests and 133 Electron tests.
+
+### Upgrade notes
+- Install v4.1.1 over v4.1.0 to get live backup and restore progress.
+
 ## v4.1.0 — Reliability, Recovery and Polish
 
 ### Fixed
