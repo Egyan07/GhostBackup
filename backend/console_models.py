@@ -35,6 +35,9 @@ class ConsoleUser(Base):
     disabled = Column(Boolean, nullable=False, default=False)
     failed_login_count = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime, nullable=True)
+    totp_secret = Column(Text, nullable=True)
+    totp_enabled = Column(Boolean, nullable=False, default=False)
+    totp_recovery_codes = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)
     last_login_at = Column(DateTime, nullable=True)
 

@@ -6,11 +6,14 @@ and agent tokens. Plain tokens are returned once and never stored.
 """
 
 import base64
+import binascii
 import hashlib
 import hmac
 import re
 import secrets
+import time
 from typing import Optional
+from urllib.parse import quote
 
 PASSWORD_MIN_LENGTH = 12
 _ROLES = ("admin", "operator", "viewer")
@@ -90,6 +93,68 @@ def normalize_enrollment_code(code: str) -> str:
 def role_at_least(user_role: str, minimum: str) -> bool:
     rank = {"viewer": 1, "operator": 2, "admin": 3}
     return rank.get(user_role, 0) >= rank.get(minimum, 99)
+
+
+TOTP_PERIOD = 30
+TOTP_DIGITS = 6
+
+
+def generate_totp_secret() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+
+
+def _totp_code_at_counter(secret: str, counter: int) -> str:
+    key = base64.b32decode(secret.strip().upper() + "=" * (-len(secret.strip()) % 8))
+    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return f"{value % (10 ** TOTP_DIGITS):0{TOTP_DIGITS}d}"
+
+
+def totp_code(secret: str, timestamp: Optional[int] = None) -> str:
+    now = int(time.time() if timestamp is None else timestamp)
+    return _totp_code_at_counter(secret, now // TOTP_PERIOD)
+
+
+def verify_totp(
+    secret: str,
+    code: str,
+    timestamp: Optional[int] = None,
+    window: int = 1,
+) -> bool:
+    cleaned = re.sub(r"\s+", "", str(code or ""))
+    if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
+        return False
+    try:
+        now = int(time.time() if timestamp is None else timestamp)
+        counter = now // TOTP_PERIOD
+        for offset in range(-window, window + 1):
+            expected = _totp_code_at_counter(secret, counter + offset)
+            if hmac.compare_digest(cleaned, expected):
+                return True
+    except (ValueError, TypeError, binascii.Error):
+        return False
+    return False
+
+
+def totp_provisioning_uri(secret: str, username: str, issuer: str = "GhostBackup") -> str:
+    label = quote(f"{issuer}:{username}", safe="")
+    return (
+        f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer, safe='')}"
+        f"&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_PERIOD}"
+    )
+
+
+def new_recovery_codes(count: int = 8) -> list[str]:
+    codes = []
+    for _ in range(count):
+        raw = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(10))
+        codes.append(f"{raw[:5]}-{raw[5:]}")
+    return codes
+
+
+def normalize_recovery_code(code: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(code or "").upper())
 
 
 def optional_str(value: object, max_len: int = 200) -> Optional[str]:

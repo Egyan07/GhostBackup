@@ -219,7 +219,7 @@ The central console is a separate web app. It collects summary status, run histo
    ```
    docker compose --env-file console.env up -d --build
    ```
-5. Open `https://<your-domain>` and use the setup token to create the first admin.
+5. Open `https://<your-domain>` and use the setup token to create the first admin. The admin must then set up authenticator-app MFA and save the recovery codes before the console opens.
 
 Caddy is the only public listener and adds HTTPS. Keep `GHOSTBACKUP_CONSOLE_TRUST_PROXY=1` only when the console runs behind the bundled Caddy proxy.
 

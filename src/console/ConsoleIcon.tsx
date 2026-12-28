@@ -4,6 +4,7 @@ export type ConsoleIconName =
   | "overview"
   | "agents"
   | "alerts"
+  | "security"
   | "users"
   | "enrollment"
   | "smtp"
@@ -38,6 +39,12 @@ const PATHS: Record<ConsoleIconName, JSX.Element> = {
       <path d="M6.2 10.2a5.8 5.8 0 0 1 11.6 0c0 3.3.7 5 1.7 6.3H4.5c1-1.3 1.7-3 1.7-6.3Z" />
       <path d="M9.8 19.5a2.4 2.4 0 0 0 4.4 0" />
       <path d="M12 6.7v2.1" />
+    </>
+  ),
+  security: (
+    <>
+      <path d="M12 3.5 19 6v5.5c0 4.2-2.8 7.4-7 9-4.2-1.6-7-4.8-7-9V6z" />
+      <path d="m9 12 2.2 2.2L15 10.5" />
     </>
   ),
   users: (

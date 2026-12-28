@@ -9,6 +9,8 @@ const apiMocks = vi.hoisted(() => ({
   login: vi.fn(),
   logout: vi.fn(),
   me: vi.fn(),
+  mfaSetup: vi.fn(),
+  mfaVerify: vi.fn(),
   overview: vi.fn(),
   agents: vi.fn(),
   agent: vi.fn(),
@@ -20,6 +22,7 @@ const apiMocks = vi.hoisted(() => ({
   users: vi.fn(),
   createUser: vi.fn(),
   updateUser: vi.fn(),
+  resetUserMfa: vi.fn(),
   enrollmentCodes: vi.fn(),
   createEnrollmentCode: vi.fn(),
   getSmtp: vi.fn(),
@@ -122,7 +125,7 @@ const SMTP = {
   has_password: true,
 };
 
-function session(role, permissions) {
+function session(role, permissions, mfaEnabled = true) {
   return {
     token: "tok",
     expires_at: "2026-12-22T22:00:00+00:00",
@@ -132,6 +135,7 @@ function session(role, permissions) {
       display_name: role,
       role,
       disabled: false,
+      mfa_enabled: mfaEnabled,
       created_at: "2026-12-20T09:00:00+00:00",
       last_login_at: "2026-12-22T09:00:00+00:00",
     },
@@ -139,12 +143,12 @@ function session(role, permissions) {
   };
 }
 
-async function bootAs(role, permissions, { token = "tok" } = {}) {
+async function bootAs(role, permissions, { token = "tok", mfaEnabled = true } = {}) {
   apiMocks.getToken.mockReturnValue(token);
   apiMocks.setupStatus.mockResolvedValue({ needs_setup: false });
   if (token) {
     apiMocks.me.mockResolvedValue({
-      user: session(role, permissions).user,
+      user: session(role, permissions, mfaEnabled).user,
       permissions,
     });
   }
@@ -183,6 +187,15 @@ beforeEach(() => {
     alerts: OVERVIEW.alerts,
   });
   apiMocks.users.mockResolvedValue([]);
+  apiMocks.mfaSetup.mockResolvedValue({
+    secret: "JBSWY3DPEHPK3PXP",
+    otpauth_uri: "otpauth://totp/GhostBackup:admin?secret=JBSWY3DPEHPK3PXP",
+  });
+  apiMocks.mfaVerify.mockResolvedValue({
+    mfa_enabled: true,
+    recovery_codes: ["AAAAA-BBBBB", "CCCCC-DDDDD"],
+  });
+  apiMocks.resetUserMfa.mockResolvedValue({ mfa_enabled: false });
   apiMocks.enrollmentCodes.mockResolvedValue([]);
   apiMocks.getSmtp.mockResolvedValue(SMTP);
   apiMocks.updateSmtp.mockResolvedValue(SMTP);
@@ -249,6 +262,49 @@ describe("console first-run setup and login", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("heading", { name: "Overview" });
     expect(apiMocks.login).toHaveBeenLastCalledWith("ops", "wrong password");
+  });
+
+  it("asks for an authenticator code before signing in", async () => {
+    apiMocks.setupStatus.mockResolvedValue({ needs_setup: false });
+    apiMocks.login.mockResolvedValueOnce({ mfa_required: true });
+    apiMocks.login.mockResolvedValueOnce(session("admin", PERMS_ADMIN));
+    render(<ConsoleApp />);
+    await screen.findByRole("heading", { name: "Sign in to the console" });
+    fireEvent.change(screen.getByLabelText("User name"), { target: { value: "boss" } });
+    fireEvent.change(screen.getByLabelText(/^Password/), {
+      target: { value: "CorrectHorseBatteryStaple!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByLabelText(/Authentication code/);
+    expect(apiMocks.setToken).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText(/Authentication code/), {
+      target: { value: "123456" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Verify and sign in" }));
+    await screen.findByRole("heading", { name: "Overview" });
+    expect(apiMocks.login).toHaveBeenLastCalledWith("boss", "CorrectHorseBatteryStaple!", "123456");
+  });
+
+  it("makes a new admin set up authenticator MFA before the console", async () => {
+    apiMocks.setupStatus.mockResolvedValue({ needs_setup: false });
+    apiMocks.login.mockResolvedValueOnce(session("admin", PERMS_ADMIN, false));
+    render(<ConsoleApp />);
+    await screen.findByRole("heading", { name: "Sign in to the console" });
+    fireEvent.change(screen.getByLabelText("User name"), { target: { value: "boss" } });
+    fireEvent.change(screen.getByLabelText(/^Password/), {
+      target: { value: "CorrectHorseBatteryStaple!" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await screen.findByRole("heading", { name: "Set up authenticator MFA" });
+    await screen.findByText("JBSWY3DPEHPK3PXP");
+    fireEvent.change(screen.getByLabelText("6-digit code"), {
+      target: { value: "123456" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enable MFA" }));
+    await screen.findByText(/AAAAA-BBBBB/);
+    expect(apiMocks.mfaVerify).toHaveBeenCalledWith("123456");
+    fireEvent.click(screen.getByRole("button", { name: "I saved these codes" }));
+    await screen.findByRole("heading", { name: "Overview" });
   });
 });
 
@@ -428,6 +484,23 @@ describe("console admin pages", () => {
         password: "Another long password 1",
       })
     );
+    fireEvent.click(screen.getByRole("button", { name: "Reset MFA" }));
+    await waitFor(() => expect(apiMocks.resetUserMfa).toHaveBeenCalledWith(2));
+  });
+
+  it("lets a non-admin enable optional MFA from Security", async () => {
+    await bootAs("operator", PERMS_OPERATOR, { mfaEnabled: false });
+    const nav = screen.getByRole("navigation", { name: "Console sections" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Security" }));
+    await screen.findByRole("heading", { name: "Multi-factor authentication" });
+    await screen.findByText("JBSWY3DPEHPK3PXP");
+    fireEvent.change(screen.getByLabelText("6-digit code"), {
+      target: { value: "123456" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enable MFA" }));
+    await screen.findByText(/AAAAA-BBBBB/);
+    fireEvent.click(screen.getByRole("button", { name: "I saved these codes" }));
+    await screen.findByText(/Authenticator MFA is enabled for this account/);
   });
 
   it("creates an enrollment code and allows copying it", async () => {

@@ -4,6 +4,7 @@ export interface ConsoleUser {
   display_name: string;
   role: "admin" | "operator" | "viewer";
   disabled: boolean;
+  mfa_enabled: boolean;
   created_at: string | null;
   last_login_at: string | null;
 }
@@ -22,6 +23,15 @@ export interface Session {
   expires_at: string;
   user: ConsoleUser;
   permissions: Permissions;
+}
+
+export interface LoginChallenge {
+  mfa_required: true;
+}
+
+export interface MfaSetup {
+  secret: string;
+  otpauth_uri: string;
 }
 
 export interface AgentView {
@@ -210,10 +220,19 @@ const api = {
     display_name: string;
     password: string;
   }) => request<Session>("POST", "/setup", payload),
-  login: (username: string, password: string) =>
-    request<Session>("POST", "/auth/login", { username, password }),
+  login: (username: string, password: string, code?: string) =>
+    request<Session | LoginChallenge>(
+      "POST",
+      "/auth/login",
+      code ? { username, password, code } : { username, password }
+    ),
   logout: () => request<{ message: string }>("POST", "/auth/logout"),
   me: () => request<{ user: ConsoleUser; permissions: Permissions }>("GET", "/auth/me"),
+  mfaSetup: () => request<MfaSetup>("POST", "/auth/mfa/setup"),
+  mfaVerify: (code: string) =>
+    request<{ mfa_enabled: boolean; recovery_codes: string[] }>("POST", "/auth/mfa/verify", {
+      code,
+    }),
 
   overview: () => request<Overview>("GET", "/console/overview"),
   agents: () => request<AgentView[]>("GET", "/console/agents"),
@@ -244,6 +263,7 @@ const api = {
     id: number,
     payload: { display_name?: string; role?: string; disabled?: boolean; password?: string }
   ) => request<ConsoleUser>("PATCH", `/users/${id}`, payload),
+  resetUserMfa: (id: number) => request<ConsoleUser>("POST", `/users/${id}/reset-mfa`),
 
   enrollmentCodes: () => request<EnrollmentCode[]>("GET", "/enrollment-codes"),
   createEnrollmentCode: (label: string, expires_in_minutes: number) =>

@@ -33,6 +33,7 @@ from auth import (
     new_token,
     normalize_enrollment_code,
     role_at_least,
+    totp_provisioning_uri,
     validate_password,
     validate_role,
 )
@@ -196,6 +197,11 @@ class SetupRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+    code: Optional[str] = None
+
+
+class MfaVerifyRequest(BaseModel):
+    code: str = ""
 
 
 class UserCreateRequest(BaseModel):
@@ -390,6 +396,15 @@ def create_app(
         user = db.get_session_user(hash_token(token))
         if user is None:
             raise HTTPException(401, "Session expired or not valid.")
+        if user.get("role") == "admin" and not user.get("mfa_enabled"):
+            allowed = {
+                "/api/auth/me",
+                "/api/auth/logout",
+                "/api/auth/mfa/setup",
+                "/api/auth/mfa/verify",
+            }
+            if request.url.path not in allowed:
+                raise HTTPException(403, "Set up authenticator MFA before using the console.")
         request.state.user = user
         request.state.token_hash = hash_token(token)
         return user
@@ -472,7 +487,9 @@ def create_app(
         req: LoginRequest,
         db: ConsoleStore = Depends(get_store),
     ) -> dict:
-        result = db.authenticate(req.username, req.password)
+        result = db.authenticate(req.username, req.password, req.code)
+        if result["reason"] == "mfa_required":
+            return {"mfa_required": True}
         user = result["user"]
         if user is None:
             db.add_audit(
@@ -482,6 +499,8 @@ def create_app(
                 detail=result["reason"],
                 ip_address=client_ip(request),
             )
+            if result["reason"] == "mfa_invalid":
+                raise HTTPException(401, "Invalid authentication code.")
             raise HTTPException(401, "Invalid username or password.")
         token = new_token("gbc_")
         expires = db.create_session(user["id"], hash_token(token))
@@ -508,6 +527,42 @@ def create_app(
     @app.get("/api/auth/me")
     async def me(user: dict = Depends(current_user)) -> dict:
         return {"user": user, "permissions": permissions(user)}
+
+    @app.post("/api/auth/mfa/setup")
+    @_limiter.limit("10/minute")
+    async def mfa_setup(
+        request: Request,
+        user: dict = Depends(current_user),
+        db: ConsoleStore = Depends(get_store),
+    ) -> dict:
+        try:
+            secret = db.start_mfa_setup(user["id"])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not secret:
+            raise HTTPException(404, "User not found.")
+        db.add_audit(user, "mfa.setup", target=user["username"], ip_address=client_ip(request))
+        return {
+            "secret": secret,
+            "otpauth_uri": totp_provisioning_uri(secret, user["username"]),
+        }
+
+    @app.post("/api/auth/mfa/verify")
+    @_limiter.limit("10/minute")
+    async def mfa_verify(
+        request: Request,
+        req: MfaVerifyRequest,
+        user: dict = Depends(current_user),
+        db: ConsoleStore = Depends(get_store),
+    ) -> dict:
+        try:
+            codes = db.verify_mfa_setup(user["id"], req.code)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not codes:
+            raise HTTPException(400, "Invalid authentication code.")
+        db.add_audit(user, "mfa.enable", target=user["username"], ip_address=client_ip(request))
+        return {"mfa_enabled": True, "recovery_codes": codes}
 
     # ── Users ─────────────────────────────────────────────────────────────────
 
@@ -574,6 +629,24 @@ def create_app(
                 "disabled": updated["disabled"],
                 "password_changed": bool(req.password),
             },
+            ip_address=client_ip(request),
+        )
+        return updated
+
+    @app.post("/api/users/{user_id}/reset-mfa")
+    async def reset_user_mfa(
+        user_id: int,
+        request: Request,
+        user: dict = Depends(require_role("admin")),
+        db: ConsoleStore = Depends(get_store),
+    ) -> dict:
+        updated = db.reset_mfa(user_id)
+        if updated is None:
+            raise HTTPException(404, "User not found.")
+        db.add_audit(
+            user,
+            "user.reset_mfa",
+            target=updated["username"],
             ip_address=client_ip(request),
         )
         return updated

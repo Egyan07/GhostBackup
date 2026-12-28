@@ -16,15 +16,21 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import console_agent  # noqa: E402
 import console_mail  # noqa: E402
 from auth import (  # noqa: E402
+    generate_totp_secret,
     hash_password,
     hash_token,
     new_enrollment_code,
+    new_recovery_codes,
     new_token,
     normalize_enrollment_code,
+    normalize_recovery_code,
     role_at_least,
+    totp_code,
+    totp_provisioning_uri,
     validate_password,
     validate_role,
     verify_password,
+    verify_totp,
 )
 from console_models import ConsoleSetting, utcnow  # noqa: E402
 from console_store import (  # noqa: E402
@@ -80,6 +86,18 @@ def test_auth_helpers():
     assert normalize_enrollment_code(formatted.lower()) == normalized
     assert normalize_enrollment_code("") == ""
     assert normalize_enrollment_code("bad code!") == "BADCODE"
+
+    secret = generate_totp_secret()
+    code = totp_code(secret, timestamp=1_700_000_000)
+    assert len(code) == 6 and code.isdigit()
+    assert verify_totp(secret, code, timestamp=1_700_000_000)
+    assert verify_totp(secret, code, timestamp=1_700_000_030)
+    assert not verify_totp(secret, code, timestamp=1_700_000_090)
+    assert not verify_totp(secret, "bad", timestamp=1_700_000_000)
+    assert totp_provisioning_uri(secret, "admin").startswith("otpauth://totp/")
+    recovery = new_recovery_codes()
+    assert len(recovery) == 8
+    assert normalize_recovery_code(recovery[0].lower()) == recovery[0].replace("-", "")
 
 
 # ── store setup and migrations ───────────────────────────────────────────────
@@ -156,6 +174,36 @@ def test_users_and_last_admin_guard(store):
     assert store.active_admin_count() == 2
     assert store.active_admin_count(exclude_user_id=admin["id"]) == 1
     assert store.update_user(second["id"], role="viewer")["role"] == "viewer"
+
+
+def test_mfa_enrollment_recovery_and_login(store):
+    admin = _admin(store)
+    assert admin["mfa_enabled"] is False
+    assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "ok"
+    secret = store.start_mfa_setup(admin["id"])
+    assert secret and store.get_user(admin["id"])["mfa_enabled"] is False
+    assert store.verify_mfa_setup(admin["id"], "bad") is None
+    codes = store.verify_mfa_setup(admin["id"], totp_code(secret))
+    assert codes and len(codes) == 8
+    assert store.get_user(admin["id"])["mfa_enabled"] is True
+    with pytest.raises(ValueError):
+        store.start_mfa_setup(admin["id"])
+    with pytest.raises(ValueError):
+        store.verify_mfa_setup(admin["id"], totp_code(secret))
+
+    assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "mfa_required"
+    invalid = store.authenticate("admin", "CorrectHorseBatteryStaple!", "bad")
+    assert invalid["reason"] == "mfa_invalid"
+    ok = store.authenticate("admin", "CorrectHorseBatteryStaple!", totp_code(secret))
+    assert ok["user"]["id"] == admin["id"]
+    recovery = store.authenticate("admin", "CorrectHorseBatteryStaple!", codes[0])
+    assert recovery["user"]["id"] == admin["id"]
+    reused = store.authenticate("admin", "CorrectHorseBatteryStaple!", codes[0])
+    assert reused["reason"] == "mfa_invalid"
+
+    assert store.reset_mfa(admin["id"])["mfa_enabled"] is False
+    assert store.reset_mfa(99999) is None
+    assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "ok"
 
 
 def test_authentication_lockout_disabled_and_sessions(store):

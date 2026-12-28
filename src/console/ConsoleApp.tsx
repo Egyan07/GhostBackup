@@ -11,13 +11,22 @@ import api, {
   type ConsoleUser,
   type EmailOutboxEntry,
   type EnrollmentCode,
+  type LoginChallenge,
   type Overview,
   type Permissions,
   type Session,
   type SmtpSettings,
 } from "./api";
 
-type Screen = "overview" | "agents" | "alerts" | "users" | "enrollment" | "smtp" | "audit";
+type Screen =
+  | "overview"
+  | "agents"
+  | "alerts"
+  | "users"
+  | "enrollment"
+  | "smtp"
+  | "audit"
+  | "security";
 
 interface ActiveSession {
   user: ConsoleUser;
@@ -129,6 +138,114 @@ function Notice({ tone, children }: { tone: "ok" | "error" | "info"; children: R
 
 // ── First-run setup and login ────────────────────────────────────────────────
 
+function MfaSetupPanel({ onDone }: { onDone: () => void }) {
+  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [code, setCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .mfaSetup()
+      .then((data) => {
+        if (active) setSetup(data);
+      })
+      .catch((err) => {
+        if (active) setError(errorText(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const verify = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const result = await api.mfaVerify(code.trim());
+      setRecoveryCodes(result.recovery_codes);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (recoveryCodes) {
+    return (
+      <div className="gb-stack">
+        <Notice tone="ok">Authenticator MFA is enabled.</Notice>
+        <p className="gb-muted">
+          Save these recovery codes now. They are shown once and each code works once if you lose
+          your authenticator app.
+        </p>
+        <pre>{recoveryCodes.join("\n")}</pre>
+        <button className="gb-btn gb-btn-primary" type="button" onClick={onDone}>
+          I saved these codes
+        </button>
+      </div>
+    );
+  }
+
+  if (!setup) {
+    return error ? (
+      <Notice tone="error">{error}</Notice>
+    ) : (
+      <p className="gb-muted">Preparing authenticator setup...</p>
+    );
+  }
+
+  return (
+    <div className="gb-stack">
+      <p className="gb-muted">
+        Add this setup key to your authenticator app, then enter the 6-digit code it shows.
+      </p>
+      <p>
+        <code>{setup.secret}</code>
+      </p>
+      <p className="gb-small">
+        <a href={setup.otpauth_uri}>Open in authenticator app</a>
+      </p>
+      <form onSubmit={verify} className="gb-stack">
+        <Field label="6-digit code">
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            autoComplete="one-time-code"
+            inputMode="numeric"
+            required
+          />
+        </Field>
+        {error ? <Notice tone="error">{error}</Notice> : null}
+        <button className="gb-btn gb-btn-primary" type="submit" disabled={busy}>
+          {busy ? "Checking code..." : "Enable MFA"}
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function MfaRequiredScreen({ onDone }: { onDone: () => void }) {
+  return (
+    <main className="gb-auth-wrap">
+      <section className="gb-auth-card">
+        <div className="gb-auth-brand">
+          <LogoMark size={30} />
+          <span>GhostBackup</span>
+        </div>
+        <h1>Set up authenticator MFA</h1>
+        <p className="gb-muted">
+          Admin accounts must use an authenticator app before they can open the console.
+        </p>
+        <MfaSetupPanel onDone={onDone} />
+      </section>
+    </main>
+  );
+}
+
 function SetupScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
   const [setupToken, setSetupToken] = useState("");
   const [username, setUsername] = useState("admin");
@@ -229,6 +346,8 @@ function SetupScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
 function LoginScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -237,9 +356,15 @@ function LoginScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
     setError(null);
     setBusy(true);
     try {
-      const session: Session = await api.login(username.trim(), password);
-      api.setToken(session.token);
-      onDone({ user: session.user, permissions: session.permissions });
+      const result: Session | LoginChallenge = mfaRequired
+        ? await api.login(username.trim(), password, code.trim())
+        : await api.login(username.trim(), password);
+      if ("mfa_required" in result) {
+        setMfaRequired(true);
+        return;
+      }
+      api.setToken(result.token);
+      onDone({ user: result.user, permissions: result.permissions });
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -273,9 +398,22 @@ function LoginScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
               required
             />
           </Field>
+          {mfaRequired ? (
+            <Field
+              label="Authentication code"
+              hint="6-digit code from your authenticator app, or a recovery code."
+            >
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                autoComplete="one-time-code"
+                required
+              />
+            </Field>
+          ) : null}
           {error ? <Notice tone="error">{error}</Notice> : null}
           <button className="gb-btn gb-btn-primary" type="submit" disabled={busy}>
-            {busy ? "Signing in..." : "Sign in"}
+            {busy ? "Signing in..." : mfaRequired ? "Verify and sign in" : "Sign in"}
           </button>
         </form>
       </section>
@@ -934,6 +1072,18 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
     void patch(user.id, { password: next });
   };
 
+  const resetMfa = async (user: ConsoleUser) => {
+    setError(null);
+    setMessage(null);
+    try {
+      await api.resetUserMfa(user.id);
+      setMessage(`MFA reset for ${user.username}. They must set it up again at next sign in.`);
+      await load();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
   return (
     <div className="gb-stack-lg">
       <section className="gb-card">
@@ -987,6 +1137,7 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
                   <th>User</th>
                   <th>Role</th>
                   <th>Status</th>
+                  <th>MFA</th>
                   <th>Last sign in</th>
                   <th>Actions</th>
                 </tr>
@@ -1015,6 +1166,7 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
                         {user.disabled ? "Disabled" : "Active"}
                       </span>
                     </td>
+                    <td>{user.mfa_enabled ? "Enabled" : "Not set"}</td>
                     <td>{formatDate(user.last_login_at)}</td>
                     <td>
                       <div className="gb-actions">
@@ -1032,6 +1184,15 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
                         >
                           Reset password
                         </button>
+                        {user.mfa_enabled ? (
+                          <button
+                            className="gb-btn gb-btn-ghost"
+                            type="button"
+                            onClick={() => void resetMfa(user)}
+                          >
+                            Reset MFA
+                          </button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -1039,6 +1200,38 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
               </tbody>
             </table>
           </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SecurityPage({
+  session,
+  onMfaEnabled,
+}: {
+  session: ActiveSession;
+  onMfaEnabled: () => void;
+}) {
+  return (
+    <div className="gb-stack-lg">
+      <section className="gb-card">
+        <div className="gb-card-head">
+          <h2>Multi-factor authentication</h2>
+        </div>
+        {session.user.mfa_enabled ? (
+          <p className="gb-muted">
+            Authenticator MFA is enabled for this account. Keep your recovery codes somewhere safe.
+            An admin can reset MFA if you lose both your authenticator app and recovery codes.
+          </p>
+        ) : (
+          <>
+            <p className="gb-muted">
+              Protect this account with an authenticator app such as Google Authenticator, Microsoft
+              Authenticator or 1Password.
+            </p>
+            <MfaSetupPanel onDone={onMfaEnabled} />
+          </>
         )}
       </section>
     </div>
@@ -1469,6 +1662,7 @@ const NAV: { screen: Screen; label: string; icon: ConsoleIconName; adminOnly?: b
   { screen: "overview", label: "Overview", icon: "overview" },
   { screen: "agents", label: "Agents", icon: "agents" },
   { screen: "alerts", label: "Alerts", icon: "alerts" },
+  { screen: "security", label: "Security", icon: "security" },
   { screen: "users", label: "Users", icon: "users", adminOnly: true },
   { screen: "enrollment", label: "Enrollment", icon: "enrollment", adminOnly: true },
   { screen: "smtp", label: "Email alerts", icon: "smtp", adminOnly: true },
@@ -1479,6 +1673,7 @@ const SCREEN_TITLES: Record<Screen, string> = {
   overview: "Overview",
   agents: "Agents",
   alerts: "Alerts",
+  security: "Security",
   users: "Users",
   enrollment: "Enrollment",
   smtp: "Email alerts",
@@ -1488,9 +1683,11 @@ const SCREEN_TITLES: Record<Screen, string> = {
 function ConsoleShell({
   session,
   onLogout,
+  onMfaEnabled,
 }: {
   session: ActiveSession;
   onLogout: (err?: unknown) => void;
+  onMfaEnabled: () => void;
 }) {
   const [screen, setScreen] = useState<Screen>("overview");
   const [selectedAgent, setSelectedAgent] = useState<number | null>(null);
@@ -1598,6 +1795,9 @@ function ConsoleShell({
             />
           ) : null}
           {screen === "alerts" ? <AlertsPage session={session} onError={handleError} /> : null}
+          {screen === "security" ? (
+            <SecurityPage session={session} onMfaEnabled={onMfaEnabled} />
+          ) : null}
           {screen === "users" ? <UsersPage onError={handleError} /> : null}
           {screen === "enrollment" ? <EnrollmentPage onError={handleError} /> : null}
           {screen === "smtp" ? <SmtpPage onError={handleError} /> : null}
@@ -1658,6 +1858,12 @@ export default function ConsoleApp() {
     setBootError(null);
   }, []);
 
+  const markMfaEnabled = useCallback(() => {
+    setSession((current) =>
+      current ? { ...current, user: { ...current.user, mfa_enabled: true } } : current
+    );
+  }, []);
+
   if (booting) {
     return (
       <main className="gb-auth-wrap">
@@ -1693,5 +1899,9 @@ export default function ConsoleApp() {
     );
   }
 
-  return <ConsoleShell session={session} onLogout={logout} />;
+  if (session.user.role === "admin" && !session.user.mfa_enabled) {
+    return <MfaRequiredScreen onDone={markMfaEnabled} />;
+  }
+
+  return <ConsoleShell session={session} onLogout={logout} onMfaEnabled={markMfaEnabled} />;
 }

@@ -172,6 +172,8 @@ GhostBackup can copy encrypted chunks and files to S3-compatible storage such as
 
 The central console is a separate FastAPI and PostgreSQL web app. Backup PCs send it summary heartbeats, and it shows agent health, last runs, open alerts, an audit log and an email outbox. It has Admin, Operator and Viewer roles. Heartbeats carry status only, not file names or content. The console does not copy files or start remote runs.
 
+Admin accounts must set up authenticator-app MFA (TOTP) before they can use the console. Operators and Viewers can enable it from **Security**. Setup shows eight single-use recovery codes once. An admin can reset MFA for another user; that user must set it up again at next sign-in. Local email/password login stays available; OIDC SSO such as Google or Microsoft sign-in is not included yet.
+
 Run it with Docker Compose and Caddy, or install it as a Windows service. The setup steps are in [SETUP.md](SETUP.md#central-console).
 
 ## Retention
@@ -200,7 +202,7 @@ The primary and secondary target fields accept a local drive or a Windows SMB UN
 
 ## Security and limits
 
-The backend listens on 127.0.0.1 only and checks an `X-API-Key` header on every route except `/health`. Electron creates that token at each launch and the backend compares it in constant time. Requests are rate limited. The VSS service accepts requests only through a local named pipe and only users in the `GhostBackup Users` group can read its token. The imaging helper runs elevated with a one-time token and refuses the system disk. The central console sits behind Caddy with local accounts, rate-limited login and encrypted SMTP secrets.
+The backend listens on 127.0.0.1 only and checks an `X-API-Key` header on every route except `/health`. Electron creates that token at each launch and the backend compares it in constant time. Requests are rate limited. The VSS service accepts requests only through a local named pipe and only users in the `GhostBackup Users` group can read its token. The imaging helper runs elevated with a one-time token and refuses the system disk. The central console sits behind Caddy with local accounts, rate-limited login and encrypted SMTP and TOTP secrets.
 
 There has been no outside security audit. The local API has no TLS because it never leaves the machine. Read [SECURITY.md](SECURITY.md) for the threat model.
 
@@ -210,7 +212,7 @@ Known limits:
 - Local drives and S3-compatible cloud storage work on Windows and Linux. SMB network shares are supported on Windows only; other network shares such as NFS are not supported.
 - Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on. VSS snapshots, full disk images and recovery media are Windows only.
-- One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
+- One desktop user per PC. The central console has no remote control, SSO or multi-tenant support. Admin accounts require TOTP MFA; Operators and Viewers can enable it.
 - The watcher runs while the app is open. Background service mode has no local HTTP API and does not reload config edits until it restarts. Linux has no automatic login startup entry; use the systemd user unit example. The Windows startup entry is Windows only.
 - File size tested up to 1 TB with a sparse file (small data extents). Also tested with a 56 GB compressible file and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
@@ -227,8 +229,8 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (839) | `pytest backend/tests -v` |
-| Frontend tests (348) | `npm run test:frontend` |
+| Backend tests (843) | `pytest backend/tests -v` |
+| Frontend tests (351) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
 | Console UI build | `npm run build:console` |
@@ -243,7 +245,7 @@ For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 
 
 ## API
 
-The desktop backend has 61 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs. The central console is a separate app with 27 endpoints under `/api`.
+The desktop backend has 61 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs. The central console is a separate app with 30 endpoints under `/api`.
 
 <details>
 <summary>Endpoint list</summary>
@@ -337,7 +339,7 @@ The desktop backend has 61 endpoints. Everything except `/health` needs the API 
 - [SECURITY.md](SECURITY.md) threat model and reporting
 - [CHANGELOG.md](CHANGELOG.md) release history
 
-Contributions are welcome. macOS support, background service mode and console MFA/SSO are open items.
+Contributions are welcome. macOS support, console OIDC SSO and multi-tenant support are open items.
 
 ## License
 

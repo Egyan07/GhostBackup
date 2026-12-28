@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import console_api  # noqa: E402
+from auth import totp_code  # noqa: E402
 from console_store import ConsoleStore, sqlite_url  # noqa: E402
 
 SETUP_TOKEN = "test-setup-token"
@@ -57,7 +58,16 @@ def _setup(client):
     )
     assert res.status_code == 200, res.text
     data = res.json()
-    return data, {"Authorization": f"Bearer {data['token']}"}
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    setup = client.post("/api/auth/mfa/setup", headers=headers)
+    assert setup.status_code == 200, setup.text
+    verify = client.post(
+        "/api/auth/mfa/verify",
+        headers=headers,
+        json={"code": totp_code(setup.json()["secret"])},
+    )
+    assert verify.status_code == 200, verify.text
+    return data, headers
 
 
 def _create_user(client, admin_headers, username, role, password=ADMIN_PASSWORD):
@@ -163,6 +173,120 @@ def test_health_and_setup_token(client):
     assert logout.status_code == 200
     assert client.get("/api/auth/me", headers=headers).status_code == 401
     assert client.get("/api/auth/me").status_code == 401
+
+
+def test_admin_must_enroll_mfa_before_using_console(app):
+    with TestClient(app) as c:
+        res = c.post(
+            "/api/setup",
+            json={
+                "setup_token": SETUP_TOKEN,
+                "username": "admin",
+                "display_name": "Admin",
+                "password": ADMIN_PASSWORD,
+            },
+        )
+        assert res.status_code == 200, res.text
+        headers = {"Authorization": f"Bearer {res.json()['token']}"}
+        assert res.json()["user"]["mfa_enabled"] is False
+        blocked = c.get("/api/console/overview", headers=headers)
+        assert blocked.status_code == 403
+        assert "MFA" in blocked.json()["detail"]
+        assert c.get("/api/auth/me", headers=headers).status_code == 200
+
+        setup = c.post("/api/auth/mfa/setup", headers=headers)
+        assert setup.status_code == 200, setup.text
+        secret = setup.json()["secret"]
+        assert setup.json()["otpauth_uri"].startswith("otpauth://totp/")
+        bad = c.post("/api/auth/mfa/verify", headers=headers, json={"code": "000000"})
+        assert bad.status_code == 400
+        verified = c.post(
+            "/api/auth/mfa/verify", headers=headers, json={"code": totp_code(secret)}
+        )
+        assert verified.status_code == 200, verified.text
+        assert verified.json()["mfa_enabled"] is True
+        assert len(verified.json()["recovery_codes"]) == 8
+        assert c.get("/api/console/overview", headers=headers).status_code == 200
+        me = c.get("/api/auth/me", headers=headers).json()
+        assert me["user"]["mfa_enabled"] is True
+
+
+def test_mfa_login_challenge_and_recovery_codes(client):
+    _, admin_headers = _setup(client)
+    _create_user(client, admin_headers, "oper", "operator")
+    oper_headers, _ = _login(client, "oper")
+    setup = client.post("/api/auth/mfa/setup", headers=oper_headers)
+    assert setup.status_code == 200, setup.text
+    secret = setup.json()["secret"]
+    verified = client.post(
+        "/api/auth/mfa/verify",
+        headers=oper_headers,
+        json={"code": totp_code(secret)},
+    )
+    assert verified.status_code == 200, verified.text
+    recovery_codes = verified.json()["recovery_codes"]
+
+    challenge = client.post(
+        "/api/auth/login", json={"username": "oper", "password": ADMIN_PASSWORD}
+    )
+    assert challenge.status_code == 200
+    assert challenge.json() == {"mfa_required": True}
+    wrong = client.post(
+        "/api/auth/login",
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": "not-a-code"},
+    )
+    assert wrong.status_code == 401
+    assert wrong.json()["detail"] == "Invalid authentication code."
+
+    good = client.post(
+        "/api/auth/login",
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": totp_code(secret)},
+    )
+    assert good.status_code == 200, good.text
+    assert good.json()["token"]
+    assert good.json()["user"]["mfa_enabled"] is True
+
+    recovery = client.post(
+        "/api/auth/login",
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": recovery_codes[0]},
+    )
+    assert recovery.status_code == 200, recovery.text
+    reused = client.post(
+        "/api/auth/login",
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": recovery_codes[0]},
+    )
+    assert reused.status_code == 401
+
+    users = client.get("/api/users", headers=admin_headers).json()
+    assert next(u for u in users if u["username"] == "oper")["mfa_enabled"] is True
+
+
+def test_admin_can_reset_user_mfa(client):
+    _, admin_headers = _setup(client)
+    oper = _create_user(client, admin_headers, "oper", "operator")
+    _create_user(client, admin_headers, "view", "viewer")
+    oper_headers, _ = _login(client, "oper")
+    view_headers, _ = _login(client, "view")
+    setup = client.post("/api/auth/mfa/setup", headers=oper_headers)
+    verify = client.post(
+        "/api/auth/mfa/verify",
+        headers=oper_headers,
+        json={"code": totp_code(setup.json()["secret"])},
+    )
+    assert verify.status_code == 200
+    assert client.post(f"/api/users/{oper['id']}/reset-mfa", headers=view_headers).status_code == 403
+    assert client.post("/api/users/99999/reset-mfa", headers=admin_headers).status_code == 404
+    reset = client.post(f"/api/users/{oper['id']}/reset-mfa", headers=admin_headers)
+    assert reset.status_code == 200
+    assert reset.json()["mfa_enabled"] is False
+    assert client.get("/api/auth/me", headers=oper_headers).status_code == 401
+    login = client.post(
+        "/api/auth/login", json={"username": "oper", "password": ADMIN_PASSWORD}
+    )
+    assert login.status_code == 200 and login.json()["token"]
+    audit = client.get("/api/console/audit", headers=admin_headers).json()
+    actions = {row["action"] for row in audit}
+    assert {"mfa.setup", "mfa.enable", "user.reset_mfa"} <= actions
 
 
 def test_login_failure_and_lockout(client, store):

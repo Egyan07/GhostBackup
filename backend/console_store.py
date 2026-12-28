@@ -1,5 +1,6 @@
 """console_store.py — PostgreSQL/SQLite store for the GhostBackup central console."""
 
+import hmac
 import json
 import logging
 import os
@@ -16,7 +17,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from auth import hash_password, validate_role, verify_password
+from auth import (
+    generate_totp_secret,
+    hash_password,
+    hash_token,
+    new_recovery_codes,
+    normalize_recovery_code,
+    validate_role,
+    verify_password,
+    verify_totp,
+)
 from console_models import (
     Agent,
     AgentAlert,
@@ -93,6 +103,7 @@ def _user_dict(user: ConsoleUser) -> dict:
         "display_name": user.display_name,
         "role": user.role,
         "disabled": bool(user.disabled),
+        "mfa_enabled": bool(user.totp_enabled),
         "created_at": _dt_iso(user.created_at),
         "last_login_at": _dt_iso(user.last_login_at),
     }
@@ -224,6 +235,17 @@ class ConsoleStore:
             'print(Fernet.generate_key().decode())"'
         )
 
+    def _encrypt_text(self, plaintext: str) -> str:
+        return Fernet(self._secret_key).encrypt(plaintext.encode("utf-8")).decode("ascii")
+
+    def _decrypt_text(self, token: Optional[str]) -> str:
+        if not token:
+            return ""
+        try:
+            return Fernet(self._secret_key).decrypt(token.encode("ascii")).decode("utf-8")
+        except (InvalidToken, ValueError):
+            return ""
+
     def close(self) -> None:
         self._engine.dispose()
 
@@ -340,7 +362,28 @@ class ConsoleStore:
             )
             session.commit()
 
-    def authenticate(self, username: str, password: str) -> dict:
+    def _verify_mfa_code(self, user: ConsoleUser, code: str) -> bool:
+        secret = self._decrypt_text(user.totp_secret)
+        if secret and verify_totp(secret, code):
+            return True
+        normalized = normalize_recovery_code(code)
+        if not normalized:
+            return False
+        digest = hash_token(normalized)
+        try:
+            hashes = json.loads(user.totp_recovery_codes or "[]")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(hashes, list):
+            return False
+        for index, stored in enumerate(hashes):
+            if isinstance(stored, str) and hmac.compare_digest(digest, stored):
+                remaining = hashes[:index] + hashes[index + 1:]
+                user.totp_recovery_codes = json.dumps(remaining)
+                return True
+        return False
+
+    def authenticate(self, username: str, password: str, code: Optional[str] = None) -> dict:
         """Return {user: dict|None, reason: str}. Locks an account after 5 failures."""
         now = utcnow()
         with self._SessionLocal() as session:
@@ -360,12 +403,69 @@ class ConsoleStore:
                     user.failed_login_count = 0
                 session.commit()
                 return {"user": None, "reason": "invalid"}
+            if user.totp_enabled:
+                if not code or not str(code).strip():
+                    return {"user": None, "reason": "mfa_required"}
+                if not self._verify_mfa_code(user, str(code)):
+                    user.failed_login_count = (user.failed_login_count or 0) + 1
+                    if user.failed_login_count >= 5:
+                        user.locked_until = now + timedelta(minutes=15)
+                        user.failed_login_count = 0
+                    session.commit()
+                    return {"user": None, "reason": "mfa_invalid"}
             user.failed_login_count = 0
             user.locked_until = None
             user.last_login_at = now
             session.commit()
             session.refresh(user)
             return {"user": _user_dict(user), "reason": "ok"}
+
+    def start_mfa_setup(self, user_id: int) -> Optional[str]:
+        with self._SessionLocal() as session:
+            user = session.get(ConsoleUser, int(user_id))
+            if user is None:
+                return None
+            if user.totp_enabled:
+                raise ValueError("MFA is already enabled.")
+            secret = generate_totp_secret()
+            user.totp_secret = self._encrypt_text(secret)
+            user.totp_enabled = False
+            user.totp_recovery_codes = None
+            session.commit()
+            return secret
+
+    def verify_mfa_setup(self, user_id: int, code: str) -> Optional[list[str]]:
+        with self._SessionLocal() as session:
+            user = session.get(ConsoleUser, int(user_id))
+            if user is None:
+                return None
+            if user.totp_enabled:
+                raise ValueError("MFA is already enabled.")
+            secret = self._decrypt_text(user.totp_secret)
+            if not secret or not verify_totp(secret, code):
+                return None
+            codes = new_recovery_codes()
+            user.totp_enabled = True
+            user.totp_recovery_codes = json.dumps(
+                [hash_token(normalize_recovery_code(item)) for item in codes]
+            )
+            session.commit()
+            return codes
+
+    def reset_mfa(self, user_id: int) -> Optional[dict]:
+        with self._SessionLocal() as session:
+            user = session.get(ConsoleUser, int(user_id))
+            if user is None:
+                return None
+            user.totp_secret = None
+            user.totp_enabled = False
+            user.totp_recovery_codes = None
+            user.failed_login_count = 0
+            user.locked_until = None
+            session.execute(delete(ConsoleSession).where(ConsoleSession.user_id == user.id))
+            session.commit()
+            session.refresh(user)
+            return _user_dict(user)
 
     def active_admin_count(self, exclude_user_id: Optional[int] = None) -> int:
         with self._SessionLocal() as session:
