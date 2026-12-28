@@ -92,36 +92,42 @@
       "assets/**/*",
       "package.json"
     ],
+    "extraResources": [
+      {
+        "from": "backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!**/.venv/**",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/.mypy_cache/**",
+          "!ghostbackup.db*",
+          "!config/config.yaml",
+          "!config/console.yaml",
+          "!config/console.setup.token",
+          "!reports/**",
+          "!tests/**"
+        ]
+      },
+      {
+        "from": "backend/config",
+        "to": "config",
+        "filter": [
+          "*.example"
+        ]
+      },
+      {
+        "from": "build/python",
+        "to": "python"
+      }
+    ],
     "win": {
       "target": [
         "nsis"
       ],
       "icon": "assets/icon.ico",
       "extraResources": [
-        {
-          "from": "backend",
-          "to": "backend",
-          "filter": [
-            "**/*",
-            "!**/.venv/**",
-            "!**/__pycache__/**",
-            "!**/.pytest_cache/**",
-            "!**/.mypy_cache/**",
-            "!ghostbackup.db*",
-            "!config/config.yaml",
-            "!config/console.yaml",
-            "!config/console.setup.token",
-            "!reports/**",
-            "!tests/**"
-          ]
-        },
-        {
-          "from": "backend/config",
-          "to": "config",
-          "filter": [
-            "*.example"
-          ]
-        },
         {
           "from": "vss-service/target/release",
           "to": "vss",
@@ -150,10 +156,6 @@
           "filter": [
             "ghostbackup-recovery.exe"
           ]
-        },
-        {
-          "from": "build/python",
-          "to": "python"
         }
       ]
     },
@@ -163,37 +165,7 @@
         "deb"
       ],
       "icon": "assets/icon.png",
-      "category": "Utility",
-      "extraResources": [
-        {
-          "from": "backend",
-          "to": "backend",
-          "filter": [
-            "**/*",
-            "!**/.venv/**",
-            "!**/__pycache__/**",
-            "!**/.pytest_cache/**",
-            "!**/.mypy_cache/**",
-            "!ghostbackup.db*",
-            "!config/config.yaml",
-            "!config/console.yaml",
-            "!config/console.setup.token",
-            "!reports/**",
-            "!tests/**"
-          ]
-        },
-        {
-          "from": "backend/config",
-          "to": "config",
-          "filter": [
-            "*.example"
-          ]
-        },
-        {
-          "from": "build/python",
-          "to": "python"
-        }
-      ]
+      "category": "Utility"
     },
     "nsis": {
       "oneClick": false,
