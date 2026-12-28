@@ -125,7 +125,7 @@ Known limits:
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
 - One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
 - The watcher and startup entry work after user login only.
-- Tested with a 56 GB file (compressible test data). Much larger or mixed real-world libraries have not been tested.
+- Tested with a 56 GB file (compressible test data), a 1 TB sparse file with small data extents, and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
 ## Development
@@ -140,7 +140,7 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (766) | `pytest backend/tests -v` |
+| Backend tests (790) | `pytest backend/tests -v` |
 | Frontend tests (345) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
@@ -150,7 +150,9 @@ npm run dev          # Vite on port 3000 plus Electron
 | Lint | `npm run lint` |
 | Formatting | `npm run format:check` |
 
-CI runs these checks on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship.
+CI runs these checks on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. The backend suite includes a 1 GiB mixed-data backup, verify and restore check.
+
+For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 500 GiB on `D:\GhostBackupTest`. Add `--size-gb 1024` for 1 TiB, `--size-mb 1024` for a quick run, or `--keep` to keep the test files.
 
 ## API
 
