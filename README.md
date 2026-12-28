@@ -152,13 +152,13 @@ npm run dev          # Vite on port 3000 plus Electron
 | Lint | `npm run lint` |
 | Formatting | `npm run format:check` |
 
-CI runs these checks on Ubuntu, plus a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. The backend suite includes a 1 GiB mixed-data backup, verify and restore check.
+CI runs these checks on Ubuntu, plus Electron tests, a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. A Windows job runs the sparse-file, real local SMB-share and 1 GiB mixed-data checks, and a packaged-app smoke test runs an encrypted backup, verify and restore through the packaged backend.
 
 For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 500 GiB on `D:\GhostBackupTest`. Add `--size-gb 1024` for 1 TiB, `--size-mb 1024` for a quick run, or `--keep` to keep the test files.
 
 ## API
 
-The desktop backend has 59 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs. The central console is a separate app with 27 endpoints under `/api`.
+The desktop backend has 61 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs. The central console is a separate app with 27 endpoints under `/api`.
 
 <details>
 <summary>Endpoint list</summary>
@@ -169,6 +169,7 @@ The desktop backend has 59 endpoints. Everything except `/health` needs the API 
 | Core | GET | `/health/deep` |
 | Core | GET | `/dashboard` |
 | Monitor | GET | `/ssd/status` |
+| Monitor | POST | `/ssd/test` |
 | Monitor | GET | `/vss/status` |
 | Monitor | GET | `/alerts` |
 | Monitor | POST | `/alerts/{alert_id}/dismiss` |
@@ -183,6 +184,7 @@ The desktop backend has 59 endpoints. Everything except `/health` needs the API 
 | Runs | GET | `/runs/{run_id}/files` |
 | Runs | POST | `/verify` |
 | Reports | GET | `/reports/health` |
+| Restore | GET | `/restore/status` |
 | Restore | POST | `/restore` |
 | Config | GET | `/config` |
 | Config | PATCH | `/config` |

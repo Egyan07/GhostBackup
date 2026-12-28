@@ -106,6 +106,9 @@ jobs:
       - name: Run frontend tests
         run: npm run test:frontend
 
+      - name: Run Electron tests
+        run: npm run test:electron
+
       - name: Build central console UI
         run: npm run build:console
 
@@ -154,6 +157,42 @@ jobs:
           pytest backend/tests/test_e2e_pipeline.py backend/tests/test_e2e_ci.py -v --tb=short
         env:
           GHOSTBACKUP_CONFIG: backend/config/config.yaml.example
+
+  # ── Windows feature end-to-end tests ──────────────────────────────────────
+  e2e-windows:
+    name: Windows Feature E2E
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-3.12-${{ hashFiles('backend/requirements.txt') }}
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
+
+      - name: Run Windows feature E2E tests
+        run: pytest backend/tests/test_network_target.py backend/tests/test_sparse_syncer.py backend/tests/test_smb_integration.py backend/tests/test_large_file_mixed.py -v --tb=short
+        env:
+          GHOSTBACKUP_CONFIG: backend/config/config.yaml.example
+          GHOSTBACKUP_API_PORT: "8765"
+          GHOSTBACKUP_REQUIRE_SMB_CI: "1"
+          GHOSTBACKUP_LARGE_TEST_MB: "1024"
 
   # ── Packaged Windows app smoke test ───────────────────────────────────────
   packaged-smoke:
@@ -211,6 +250,9 @@ jobs:
 
       - name: Smoke test packaged app
         run: python scripts/smoke_packaged.py
+
+      - name: Packaged backup, verify and restore smoke test
+        run: python scripts/smoke_packaged_backup.py
 
   # ── Lint ────────────────────────────────────────────────────────────────────
   lint:

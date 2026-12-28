@@ -40,10 +40,13 @@ def local_share(tmp_path):
         f"New-SmbShare -Name '{share_name}' -Path '{escaped}' -FullAccess $env:USERNAME"
     )
     if created.returncode != 0:
-        pytest.skip(
+        message = (
             "Could not create a local SMB share (administrator permission needed): "
             f"{created.stderr.strip()[:200]}"
         )
+        if os.getenv("GHOSTBACKUP_REQUIRE_SMB_CI") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
     unc = f"\\\\localhost\\{share_name}"
     try:
         yield unc, target
