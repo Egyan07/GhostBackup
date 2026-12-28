@@ -32,6 +32,7 @@ const API_HEALTH_URL = `${API_URL}/health`;
 const HEALTH_TIMEOUT = 30000;
 const IS_DEV = process.argv.includes("--dev") || process.env.NODE_ENV === "development";
 const IS_WIN = process.platform === "win32";
+const IS_MAC = process.platform === "darwin";
 const IS_PACKAGED = app.isPackaged === true;
 
 if (process.env.GHOSTBACKUP_USER_DATA_DIR) {
@@ -434,7 +435,7 @@ function waitForBackend(timeoutMs = HEALTH_TIMEOUT) {
 function createWindow() {
   // Keep the native title bar light to match the app paper theme.
   nativeTheme.themeSource = "light";
-  if (IS_WIN) Menu.setApplicationMenu(null);
+  if (IS_WIN || process.platform === "linux") Menu.setApplicationMenu(null);
 
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -442,7 +443,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     backgroundColor: "#e7e9e3",
-    titleBarStyle: IS_WIN ? "default" : "hiddenInset",
+    titleBarStyle: IS_MAC ? "hiddenInset" : "default",
     autoHideMenuBar: true,
     icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
     webPreferences: {
@@ -523,8 +524,14 @@ function createTray() {
     ? nativeImage.createFromPath(ICON_PATH).resize({ width: 16, height: 16 })
     : nativeImage.createEmpty();
 
-  tray = new Tray(icon);
-  tray.setToolTip("GhostBackup");
+  try {
+    tray = new Tray(icon);
+    tray.setToolTip("GhostBackup");
+  } catch (err) {
+    console.warn("[tray] Tray icon unavailable:", err.message);
+    tray = null;
+    return;
+  }
 
   const rebuildMenu = () => {
     const startupEnabled = isRegisteredInStartup();

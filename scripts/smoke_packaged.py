@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -54,11 +55,20 @@ def stop_process_tree(proc: subprocess.Popen) -> None:
             check=False,
         )
     else:
-        proc.terminate()
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     try:
         proc.wait(timeout=15)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        if os.name != "nt":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
         proc.wait(timeout=5)
 
 
@@ -92,12 +102,14 @@ def main() -> int:
     log_file = None
     try:
         log_file = log_path.open("w", encoding="utf-8")
+        args = [str(exe)] + (["--no-sandbox"] if os.name != "nt" else [])
         proc = subprocess.Popen(
-            [str(exe)],
+            args,
             cwd=str(ROOT),
             env=env,
             stdout=log_file,
             stderr=subprocess.STDOUT,
+            start_new_session=(os.name != "nt"),
         )
         health = wait_for_health(port, proc)
         if health.get("status") != "ok":

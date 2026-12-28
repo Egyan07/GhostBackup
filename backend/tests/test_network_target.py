@@ -22,6 +22,13 @@ from network_target import (
 )
 import syncer
 from syncer import _extended_path, get_ssd_status
+import config as config_module
+
+
+@pytest.fixture(autouse=True)
+def _assume_windows_for_unc_tests(monkeypatch):
+    if sys.platform != "win32":
+        monkeypatch.setattr(config_module, "_is_windows", lambda: True)
 
 
 class TestUncPaths:
@@ -183,6 +190,22 @@ class TestConfigNetworkTarget:
         with pytest.raises(ValueError, match="Encryption must be enabled"):
             cfg.update({"secondary_ssd_path": "\\\\server\\share\\Backup2"})
         cfg.update({"ssd_path": "D:\\Backup"})
+
+    def test_rejects_unc_targets_on_non_windows(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config_module, "_is_windows", lambda: False)
+        cfg = self._config(tmp_path)
+        with pytest.raises(ValueError, match="Windows only"):
+            cfg.update({"ssd_path": "\\\\server\\share\\Backup"})
+        config_path = tmp_path / "loaded-on-linux.yaml"
+        config_path.write_text(
+            yaml.safe_dump({
+                "encryption": {"enabled": True},
+                "ssd_path": "\\\\server\\share\\Backup",
+            }),
+            encoding="utf-8",
+        )
+        loaded = ConfigManager(config_path=config_path)
+        assert loaded.ssd_path == ""
 
     def test_load_clears_unc_target_when_encryption_is_off(self, tmp_path):
         config_path = tmp_path / "config.yaml"

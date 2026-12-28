@@ -4,10 +4,10 @@
 # Secrets (SMTP password, encryption key) go in .env.local only.
 
 # Primary backup destination: local drive or SMB share on Windows
-ssd_path: ""                 # e.g. "D:\\GhostBackup" or "\\\\server\\share\\GhostBackup"
+ssd_path: ""                 # e.g. /mnt/backup/GhostBackup (Linux), D:\GhostBackup (Windows) or \server\share\GhostBackup (SMB on Windows)
 
 # Optional second target for 3-2-1 backup redundancy
-secondary_ssd_path: ""       # e.g. "E:\\GhostBackup2" or "\\\\server\\share\\Backup2" — leave empty to disable
+secondary_ssd_path: ""       # e.g. /mnt/backup2/GhostBackup2 or E:\GhostBackup2 — leave empty to disable
 
 # Optional SMB logins. Leave blank to use the current Windows user.
 # Passwords are saved in Windows Credential Manager from the app, not here.

@@ -158,6 +158,71 @@ jobs:
         env:
           GHOSTBACKUP_CONFIG: backend/config/config.yaml.example
 
+  # ── Linux app package smoke test ──────────────────────────────────────────
+  linux-package:
+    name: Linux App Package Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libnss3 libgbm1 libxss1 libxtst6 libatspi2.0-0 libnotify4 libuuid1 libsecret-1-0 fakeroot
+          sudo apt-get install -y libgtk-3-0t64 libatk-bridge2.0-0t64 libasound2t64 || sudo apt-get install -y libgtk-3-0 libatk-bridge2.0-0 libasound2
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
+
+      - name: Install Node dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Install Python dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Bundle Python runtime
+        run: python scripts/bundle_python.py
+
+      - name: Build React frontend
+        run: npm run build
+
+      - name: Build Linux AppImage and deb
+        run: npx electron-builder --linux --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Smoke test packaged Linux app
+        run: xvfb-run -a python scripts/smoke_packaged.py
+
+      - name: Packaged backup, verify and restore smoke test
+        run: python scripts/smoke_packaged_backup.py
+
+      - name: Upload Linux packages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostBackup-Linux
+          path: |
+            release/*.AppImage
+            release/*.deb
+          retention-days: 7
+          if-no-files-found: warn
+
   # ── Windows feature end-to-end tests ──────────────────────────────────────
   e2e-windows:
     name: Windows Feature E2E
@@ -290,7 +355,7 @@ jobs:
       - name: Type check (mypy)
         run: |
           cd backend
-          mypy api.py syncer.py config.py manifest.py errors.py \
+          mypy api.py syncer.py config.py manifest.py errors.py cli.py \
             chunk_store.py cloud.py ransomware.py images.py recovery_media.py \
             snapshots.py auth.py console_models.py console_store.py console_mail.py \
             console_agent.py console_api.py \

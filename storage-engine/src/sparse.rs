@@ -230,22 +230,77 @@ mod win {
     }
 }
 
+fn whole_file_range(size: u64) -> Vec<(u64, u64)> {
+    if size > 0 {
+        vec![(0, size)]
+    } else {
+        Vec::new()
+    }
+}
+
+#[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+mod unix {
+    use super::*;
+    use std::os::unix::io::AsRawFd;
+
+    #[cfg(target_os = "linux")]
+    const SEEK_DATA: i32 = 3;
+    #[cfg(target_os = "linux")]
+    const SEEK_HOLE: i32 = 4;
+    #[cfg(target_os = "macos")]
+    const SEEK_DATA: i32 = 4;
+    #[cfg(target_os = "macos")]
+    const SEEK_HOLE: i32 = 3;
+    const ENXIO: i32 = 6;
+
+    extern "C" {
+        fn lseek(fd: i32, offset: i64, whence: i32) -> i64;
+    }
+
+    pub fn query_allocated(file: &File, size: u64) -> io::Result<Vec<(u64, u64)>> {
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        let fd = file.as_raw_fd();
+        let mut offset = 0u64;
+        let mut result = Vec::new();
+        while offset < size {
+            let data = unsafe { lseek(fd, offset as i64, SEEK_DATA) };
+            if data < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ENXIO) {
+                    break;
+                }
+                return Err(err);
+            }
+            let data = data as u64;
+            if data >= size {
+                break;
+            }
+            let hole = unsafe { lseek(fd, data as i64, SEEK_HOLE) };
+            if hole < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let hole = (hole as u64).min(size);
+            if hole <= data {
+                break;
+            }
+            result.push((data, hole - data));
+            offset = hole;
+        }
+        Ok(result)
+    }
+}
+
 fn sparse_data_ranges(path: &str, min_hole: u64) -> io::Result<(u64, Vec<(u64, u64)>)> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     #[cfg(windows)]
-    let allocated = match win::query_allocated(&file, size) {
-        Ok(ranges) => ranges,
-        Err(_) => {
-            if size > 0 {
-                vec![(0, size)]
-            } else {
-                Vec::new()
-            }
-        }
-    };
-    #[cfg(not(windows))]
-    let allocated = if size > 0 { vec![(0, size)] } else { Vec::new() };
+    let allocated = win::query_allocated(&file, size).unwrap_or_else(|_| whole_file_range(size));
+    #[cfg(all(unix, any(target_os = "linux", target_os = "macos")))]
+    let allocated = unix::query_allocated(&file, size).unwrap_or_else(|_| whole_file_range(size));
+    #[cfg(not(any(windows, all(unix, any(target_os = "linux", target_os = "macos")))))]
+    let allocated = whole_file_range(size);
     Ok((size, data_ranges_from_allocated(&allocated, size, min_hole)))
 }
 

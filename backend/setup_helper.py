@@ -5,7 +5,7 @@ Generates an encryption key, asks for backup paths, writes .env.local,
 and patches config.yaml with the user's source and destination paths.
 """
 
-import ntpath
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -53,14 +53,22 @@ def main() -> int:
         print()
 
     # ── Ask for backup paths ───────────────────────────────────────────────
+    if os.name == "nt":
+        source_example = "C:\\Users\\admin\\Backups\\Clients"
+        ssd_example = "D:\\GhostBackup"
+        config_hint = "backend\\config\\config.yaml"
+    else:
+        source_example = "/home/user/Documents/Clients"
+        ssd_example = "/mnt/backup/GhostBackup"
+        config_hint = "backend/config/config.yaml"
     print("  Where are the files you want to back up?")
     print("  This is usually the folder synced from SharePoint on this laptop.")
-    print("  Example: C:\\Users\\admin\\Backups\\Clients")
+    print(f"  Example: {source_example}")
     source_path = input("  Source path: ").strip()
     print()
 
     print("  Where is your primary backup SSD?")
-    print("  Example: D:\\GhostBackup")
+    print(f"  Example: {ssd_example}")
     ssd_path = input("  Primary SSD drive path: ").strip()
     print()
 
@@ -94,7 +102,7 @@ def main() -> int:
         cfg["secondary_ssd_path"] = secondary_path
 
     if source_path:
-        label = ntpath.basename(source_path) or "My Files"
+        label = os.path.basename(source_path.rstrip("/\\")) or "My Files"
         sources = cfg.get("sources") or []
         if not any(s.get("path") == source_path for s in sources):
             sources.append({"label": label, "path": source_path, "enabled": True})
@@ -126,7 +134,7 @@ def main() -> int:
     if secondary_path:
         print(f"  Secondary SSD: {secondary_path}")
     print()
-    print("  To adjust settings later, edit: backend\\config\\config.yaml")
+    print(f"  To adjust settings later, edit: {config_hint}")
     print()
     return 0
 

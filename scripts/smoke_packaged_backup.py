@@ -14,6 +14,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -45,11 +46,20 @@ def stop_process_tree(proc: subprocess.Popen) -> None:
             check=False,
         )
     else:
-        proc.terminate()
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     try:
         proc.wait(timeout=15)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        if os.name != "nt":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
         proc.wait(timeout=5)
 
 
@@ -277,6 +287,7 @@ def run_smoke(dev: bool, timeout: int) -> dict:
             env=env,
             stdout=log_file,
             stderr=subprocess.STDOUT,
+            start_new_session=(os.name != "nt"),
         )
         health = wait_for_health(port, proc)
         if health.get("status") != "ok":

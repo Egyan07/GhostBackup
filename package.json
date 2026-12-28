@@ -92,70 +92,70 @@
       "assets/**/*",
       "package.json"
     ],
-    "extraResources": [
-      {
-        "from": "backend",
-        "to": "backend",
-        "filter": [
-          "**/*",
-          "!**/.venv/**",
-          "!**/__pycache__/**",
-          "!**/.pytest_cache/**",
-          "!**/.mypy_cache/**",
-          "!ghostbackup.db*",
-          "!config/config.yaml",
-          "!config/console.yaml",
-          "!config/console.setup.token",
-          "!reports/**",
-          "!tests/**"
-        ]
-      },
-      {
-        "from": "backend/config",
-        "to": "config",
-        "filter": [
-          "*.example"
-        ]
-      },
-      {
-        "from": "vss-service/target/release",
-        "to": "vss",
-        "filter": [
-          "ghostbackup-vss.exe"
-        ]
-      },
-      {
-        "from": "vss-service",
-        "to": "vss",
-        "filter": [
-          "install-vss-service.ps1",
-          "uninstall-vss-service.ps1"
-        ]
-      },
-      {
-        "from": "imaging-helper/target/release",
-        "to": "imaging",
-        "filter": [
-          "ghostbackup-imaging.exe"
-        ]
-      },
-      {
-        "from": "recovery-tool/target/release",
-        "to": "recovery",
-        "filter": [
-          "ghostbackup-recovery.exe"
-        ]
-      },
-      {
-        "from": "build/python",
-        "to": "python"
-      }
-    ],
     "win": {
       "target": [
         "nsis"
       ],
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.ico",
+      "extraResources": [
+        {
+          "from": "backend",
+          "to": "backend",
+          "filter": [
+            "**/*",
+            "!**/.venv/**",
+            "!**/__pycache__/**",
+            "!**/.pytest_cache/**",
+            "!**/.mypy_cache/**",
+            "!ghostbackup.db*",
+            "!config/config.yaml",
+            "!config/console.yaml",
+            "!config/console.setup.token",
+            "!reports/**",
+            "!tests/**"
+          ]
+        },
+        {
+          "from": "backend/config",
+          "to": "config",
+          "filter": [
+            "*.example"
+          ]
+        },
+        {
+          "from": "vss-service/target/release",
+          "to": "vss",
+          "filter": [
+            "ghostbackup-vss.exe"
+          ]
+        },
+        {
+          "from": "vss-service",
+          "to": "vss",
+          "filter": [
+            "install-vss-service.ps1",
+            "uninstall-vss-service.ps1"
+          ]
+        },
+        {
+          "from": "imaging-helper/target/release",
+          "to": "imaging",
+          "filter": [
+            "ghostbackup-imaging.exe"
+          ]
+        },
+        {
+          "from": "recovery-tool/target/release",
+          "to": "recovery",
+          "filter": [
+            "ghostbackup-recovery.exe"
+          ]
+        },
+        {
+          "from": "build/python",
+          "to": "python"
+        }
+      ]
     },
     "linux": {
       "target": [
@@ -163,7 +163,37 @@
         "deb"
       ],
       "icon": "assets/icon.png",
-      "category": "Utility"
+      "category": "Utility",
+      "extraResources": [
+        {
+          "from": "backend",
+          "to": "backend",
+          "filter": [
+            "**/*",
+            "!**/.venv/**",
+            "!**/__pycache__/**",
+            "!**/.pytest_cache/**",
+            "!**/.mypy_cache/**",
+            "!ghostbackup.db*",
+            "!config/config.yaml",
+            "!config/console.yaml",
+            "!config/console.setup.token",
+            "!reports/**",
+            "!tests/**"
+          ]
+        },
+        {
+          "from": "backend/config",
+          "to": "config",
+          "filter": [
+            "*.example"
+          ]
+        },
+        {
+          "from": "build/python",
+          "to": "python"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,

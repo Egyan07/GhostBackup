@@ -39,6 +39,10 @@ def _valid_email(value: Any) -> bool:
     return isinstance(value, str) and len(value) <= 254 and bool(EMAIL_RE.fullmatch(value))
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _validate_source(label: Any, path: Any) -> tuple[str, str]:
     if not isinstance(label, str) or not label.strip():
         raise ValueError("Source requires a label")
@@ -310,6 +314,10 @@ class ConfigManager:
                 repaired.append(key)
                 continue
             if is_unc_path(value):
+                if not _is_windows():
+                    self._data[key] = ""
+                    repaired.append(key)
+                    continue
                 try:
                     self._data[key] = validate_unc_path(value)
                 except ValueError:
@@ -1010,6 +1018,8 @@ class ConfigManager:
                 if v and ("\x00" in v or v.startswith("http://") or v.startswith("https://")):
                     raise ValueError(f"{path_key} must be a local folder or SMB share path, not a URL")
                 if is_unc_path(v):
+                    if not _is_windows():
+                        raise ValueError(f"{path_key}: SMB network shares are supported on Windows only")
                     try:
                         updates[path_key] = validate_unc_path(v)
                     except ValueError as exc:

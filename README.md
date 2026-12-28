@@ -7,9 +7,9 @@
 [![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
 [![Total tests](https://img.shields.io/badge/total%20tests-1279-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
 
-GhostBackup is an encrypted backup app for Windows. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
+GhostBackup is an encrypted backup app for Windows and Linux. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
 
-It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11.
+It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11 and on Linux (AppImage and deb packages).
 
 ## What it does
 
@@ -40,7 +40,11 @@ It was built for a small accounting firm in the UK that must keep seven years of
 
 **Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds desktop and Start menu shortcuts. The installer includes its own Python runtime, so you do not need to install Python or packages. Your settings, database, reports and `.env.local` live in `%APPDATA%\ghostbackup`.
 
-**From source.** You need Windows 10 or 11, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
+**Linux packages.** Download `GhostBackup-*.AppImage` or `GhostBackup-*.deb` from the [releases page](https://github.com/Egyan07/GhostBackup/releases). Make the AppImage executable with `chmod +x` and run it, or install the deb with `sudo apt install ./GhostBackup-*.deb`. The packages include their own Python runtime. Linux supports local drives and S3-compatible cloud storage; SMB shares, VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+
+**From source.** You need Windows 10 or 11 or Linux, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
+
+On Windows:
 
 ```bat
 git clone https://github.com/Egyan07/GhostBackup.git
@@ -51,15 +55,41 @@ start.bat
 
 `install.bat` installs the dependencies, builds the Rust helpers, installs the VSS service (Windows asks for administrator rights), and asks where your files are and where the backups should go. It writes `backend/config/config.yaml` and prints the encryption key once. Copy the key to a safe place before you close the window. If you lose it, the backups cannot be opened.
 
+On Linux:
+
+```bash
+git clone https://github.com/Egyan07/GhostBackup.git
+cd GhostBackup
+python -m pip install -r backend/requirements.txt
+python scripts/build_storage.py
+npm install --legacy-peer-deps
+npm run dev          # development app
+# or build packages:
+python scripts/bundle_python.py && npm run build && npx electron-builder --linux --publish never
+```
+
 More steps are in [SETUP.md](SETUP.md).
 
 ## How a backup works
 
-When a run starts, GhostBackup asks the `GhostBackupVSS` service for a read-only snapshot of each drive. Files are copied from that snapshot, so open files such as `.QBW` databases are consistent. If the service is not running, the app reads the live folders and retries locked files once after the run.
+When a run starts, GhostBackup asks the `GhostBackupVSS` service for a read-only snapshot of each drive on Windows. Files are copied from that snapshot, so open files such as `.QBW` databases are consistent. If the service is not running, or on Linux, the app reads the live folders and retries locked files once after the run.
 
 The storage engine splits each file into content-defined chunks, compresses each chunk with zstd and stores each unique chunk once. Chunks and recipes are encrypted with AES-256-GCM and copied to the primary SSD, then to the second SSD if you set one. Each new chunk is checked against the source hash. A mismatch fails that file and raises an alert.
 
-A run starts from the schedule in `config.yaml` or from the file watcher. The watcher waits 5 seconds after the last change, then holds off for 30 seconds. You can stop or start it in **Settings > Real-time file watcher**. The watcher and startup entry work after Windows login only, because encryption keys are per user. If more than 5 percent of a folder's files fail (at least three files), the circuit breaker stops that folder and alerts you. Every run, file result and config change goes into SQLite. The Logs page exports run history as CSV and builds a PDF health report.
+A run starts from the schedule in `config.yaml` or from the file watcher. The watcher waits 5 seconds after the last change, then holds off for 30 seconds. You can stop or start it in **Settings > Real-time file watcher**. The watcher runs while the app is open; the Windows startup entry starts it at login, and Linux has no login autostart yet. If more than 5 percent of a folder's files fail (at least three files), the circuit breaker stops that folder and alerts you. Every run, file result and config change goes into SQLite. The Logs page exports run history as CSV and builds a PDF health report.
+
+### Headless CLI
+
+On Linux or Windows you can run one backup, verify, restore or status check without the desktop app. The CLI looks for `.env.local` beside the config file or in its parent folders; pass `--env-file`, `--config` or `--db` to override.
+
+```bash
+python backend/cli.py status
+python backend/cli.py backup --full
+python backend/cli.py verify --source Documents
+python backend/cli.py restore --run-id 1 --library Documents --destination /tmp/restore
+```
+
+`backup` returns exit code 0 only when every source succeeds. `verify` and `restore` return 0 when no file fails or is missing. Add `--overwrite` to a restore to replace files in the destination, or `--dry-run` to count files without writing.
 
 ## Getting files back
 
@@ -121,12 +151,12 @@ There has been no outside security audit. The local API has no TLS because it ne
 
 Known limits:
 
-- Windows only. There is no macOS or Linux build.
-- Local drives, Windows SMB network shares and S3-compatible cloud storage only. Other network shares such as NFS are not supported.
+- Windows and Linux are supported. macOS is not supported yet.
+- Local drives and S3-compatible cloud storage work on Windows and Linux. SMB network shares are supported on Windows only; other network shares such as NFS are not supported.
 - Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
-- Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
+- Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on. VSS snapshots, full disk images and recovery media are Windows only.
 - One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
-- The watcher and startup entry work after user login only.
+- The watcher runs while the app is open. Background service mode and login startup on Linux are not included yet; the startup entry is Windows only.
 - File size tested up to 1 TB with a sparse file (small data extents). Also tested with a 56 GB compressible file and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
@@ -142,7 +172,7 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (828) | `pytest backend/tests -v` |
+| Backend tests (832) | `pytest backend/tests -v` |
 | Frontend tests (348) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
@@ -152,7 +182,7 @@ npm run dev          # Vite on port 3000 plus Electron
 | Lint | `npm run lint` |
 | Formatting | `npm run format:check` |
 
-CI runs these checks on Ubuntu, plus Electron tests, a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. A Windows job runs the sparse-file, real local SMB-share and 1 GiB mixed-data checks, and a packaged-app smoke test runs an encrypted backup, verify and restore through the packaged backend.
+CI runs these checks on Ubuntu, plus Electron tests, a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. A Windows job runs the sparse-file, real local SMB-share and 1 GiB mixed-data checks. Linux and Windows packaging jobs run the packaged app smoke test and an encrypted backup, verify and restore through the packaged backend; tagged builds attach the Linux AppImage and deb to the release.
 
 For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 500 GiB on `D:\GhostBackupTest`. Add `--size-gb 1024` for 1 TiB, `--size-mb 1024` for a quick run, or `--keep` to keep the test files.
 
@@ -252,7 +282,7 @@ The desktop backend has 61 endpoints. Everything except `/health` needs the API 
 - [SECURITY.md](SECURITY.md) threat model and reporting
 - [CHANGELOG.md](CHANGELOG.md) release history
 
-Contributions are welcome. Linux and macOS support, network share targets and end-to-end tests are open items.
+Contributions are welcome. macOS support, background service mode and console MFA/SSO are open items.
 
 ## License
 

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
     reason="Rust storage engine with sparse support is not built",
 )
 
-WINDOWS = sys.platform == "win32"
+SPARSE_EXTENTS = sys.platform in ("win32", "linux")
 
 
 def _set_secret(monkeypatch, key: bytes | None) -> None:
@@ -151,7 +151,7 @@ def _check_sparse_content(path: Path, size: int, blocks: list[tuple[int, bytes]]
             assert handle.read(len(data)) == data
 
 
-@pytest.mark.skipif(not WINDOWS, reason="NTFS sparse extent detection is Windows-only")
+@pytest.mark.skipif(not SPARSE_EXTENTS, reason="Sparse extent detection requires Windows NTFS or Linux")
 @pytest.mark.parametrize("encryption", [False, True])
 def test_sparse_chunked_backup_restore_verify(env_factory, encryption):
     env = env_factory(encryption=encryption, dedup=True)
@@ -206,7 +206,7 @@ def test_sparse_chunked_backup_restore_verify(env_factory, encryption):
     assert skipped == 1
 
 
-@pytest.mark.skipif(not WINDOWS, reason="NTFS sparse extent detection is Windows-only")
+@pytest.mark.skipif(not SPARSE_EXTENTS, reason="Sparse extent detection requires Windows NTFS or Linux")
 @pytest.mark.parametrize("encryption", [False, True])
 def test_sparse_whole_file_backup_restore_verify(env_factory, encryption):
     env = env_factory(encryption=encryption, dedup=False)
@@ -253,7 +253,7 @@ def test_sparse_whole_file_backup_restore_verify(env_factory, encryption):
     assert not (bad_dest / "whole-sparse.bin").exists()
 
 
-@pytest.mark.skipif(not WINDOWS, reason="NTFS sparse extent detection is Windows-only")
+@pytest.mark.skipif(not SPARSE_EXTENTS, reason="Sparse extent detection requires Windows NTFS or Linux")
 def test_1tb_sparse_file_backup_restore_is_small_and_fast(env_factory):
     env = env_factory(encryption=True, dedup=True)
     size = 1 << 40  # 1 TiB
@@ -292,7 +292,7 @@ def test_1tb_sparse_file_backup_restore_is_small_and_fast(env_factory):
     assert env.syncer.verify_files(rows)["verified"] == 1
 
 
-@pytest.mark.skipif(not WINDOWS, reason="NTFS sparse extent detection is Windows-only")
+@pytest.mark.skipif(not SPARSE_EXTENTS, reason="Sparse extent detection requires Windows NTFS or Linux")
 def test_sparse_chunked_corruption_is_detected(env_factory):
     from chunk_store import chunk_rel_path
 
