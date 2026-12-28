@@ -3,11 +3,16 @@
 # NEVER commit config.yaml — it contains local file paths.
 # Secrets (SMTP password, encryption key) go in .env.local only.
 
-# Primary backup SSD destination
-ssd_path: ""                 # e.g. "D:\\GhostBackup" or "/mnt/backup"
+# Primary backup destination: local drive or SMB share on Windows
+ssd_path: ""                 # e.g. "D:\\GhostBackup" or "\\\\server\\share\\GhostBackup"
 
-# Optional second drive for 3-2-1 backup redundancy
-secondary_ssd_path: ""       # e.g. "E:\\GhostBackup2" — leave empty to disable
+# Optional second target for 3-2-1 backup redundancy
+secondary_ssd_path: ""       # e.g. "E:\\GhostBackup2" or "\\\\server\\share\\Backup2" — leave empty to disable
+
+# Optional SMB logins. Leave blank to use the current Windows user.
+# Passwords are saved in Windows Credential Manager from the app, not here.
+smb_primary_username: ""
+smb_secondary_username: ""
 
 encryption:
   enabled: true              # Requires GHOSTBACKUP_ENCRYPTION_KEY in .env.local

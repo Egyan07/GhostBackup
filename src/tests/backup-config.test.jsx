@@ -9,6 +9,7 @@ const apiMocks = vi.hoisted(() => ({
   addSite: vi.fn(),
   removeSite: vi.fn(),
   ssdStatus: vi.fn(),
+  testSsd: vi.fn(),
 }));
 
 vi.mock("../api-client", () => ({
@@ -21,6 +22,7 @@ vi.mock("../api-client", () => ({
     removeSite: apiMocks.removeSite,
     startRun: vi.fn(),
     ssdStatus: apiMocks.ssdStatus,
+    testSsd: apiMocks.testSsd,
   },
 }));
 
@@ -195,6 +197,71 @@ describe("BackupConfig", () => {
       expect(apiMocks.updateConfig).toHaveBeenCalledWith(
         expect.objectContaining({ max_file_size_gb: 1024 })
       )
+    );
+  });
+
+  it("saves secondary UNC targets and separate SMB logins", async () => {
+    apiMocks.getConfig.mockResolvedValue({
+      ssd_path: "\\\\server\\share\\GhostBackup",
+      secondary_ssd_path: "\\\\server2\\share2\\Backup2",
+      schedule: { time: "08:00", timezone: "Europe/London" },
+      performance: { concurrency: 4, max_file_size_gb: 5 },
+      backup: { verify_checksums: true, exclude_patterns: [] },
+      encryption_active: true,
+      sources: [],
+    });
+
+    render(<BackupConfig />);
+
+    fireEvent.change(await screen.findByLabelText("Primary SMB username"), {
+      target: { value: "alice" },
+    });
+    fireEvent.change(screen.getByLabelText("Primary SMB password"), {
+      target: { value: "secret1" },
+    });
+    fireEvent.change(screen.getByLabelText("Secondary SMB username"), {
+      target: { value: "bob" },
+    });
+    fireEvent.change(screen.getByLabelText("Secondary SMB password"), {
+      target: { value: "secret2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(apiMocks.updateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ssd_path: "\\\\server\\share\\GhostBackup",
+          secondary_ssd_path: "\\\\server2\\share2\\Backup2",
+          smb_primary_username: "alice",
+          smb_primary_password: "secret1",
+          smb_secondary_username: "bob",
+          smb_secondary_password: "secret2",
+        })
+      )
+    );
+  });
+
+  it("tests a saved SMB target connection", async () => {
+    apiMocks.getConfig.mockResolvedValue({
+      ssd_path: "\\\\server\\share\\GhostBackup",
+      smb_primary_username: "alice",
+      has_smb_primary_password: true,
+      encryption_active: true,
+      schedule: { time: "08:00", timezone: "Europe/London" },
+      performance: { concurrency: 4, max_file_size_gb: 5 },
+      backup: { verify_checksums: true, exclude_patterns: [] },
+      sources: [],
+    });
+    apiMocks.testSsd.mockResolvedValue({ ok: true, message: "Connection OK", status: {} });
+
+    render(<BackupConfig />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Test primary target connection" }));
+
+    await waitFor(() => expect(apiMocks.testSsd).toHaveBeenCalledWith("primary"));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Connection OK"));
+    expect(apiMocks.updateConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ smb_primary_username: "alice" })
     );
   });
 

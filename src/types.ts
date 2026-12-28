@@ -277,6 +277,11 @@ export interface LogEntry {
 
 export interface BackupConfig {
   ssd_path?: string;
+  secondary_ssd_path?: string;
+  smb_primary_username?: string;
+  smb_secondary_username?: string;
+  has_smb_primary_password?: boolean;
+  has_smb_secondary_password?: boolean;
   encryption_active?: boolean;
   hkdf_salt_active?: boolean;
   schedule?: { time?: string; timezone?: string };

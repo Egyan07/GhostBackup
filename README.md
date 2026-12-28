@@ -99,6 +99,8 @@ The app gives you the tools for a retention policy. It is not a compliance certi
 
 For a source install, `backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. For the installed app the same file is in `%APPDATA%\ghostbackup\config\config.yaml`. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
 
+The primary and secondary target fields accept a local drive or a Windows SMB UNC path such as `\\server\share\Backup`. Leave the SMB login blank to use the current Windows user, or save an optional username and password in Windows Credential Manager from the Backup settings page. SMB targets need encryption enabled.
+
 | Variable | When it is needed | What it holds |
 |---|---|---|
 | `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in Windows Credential Manager with a `.env.local` fallback |
@@ -120,12 +122,12 @@ There has been no outside security audit. The local API has no TLS because it ne
 Known limits:
 
 - Windows only. There is no macOS or Linux build.
-- Local drives and S3-compatible cloud storage only. No NAS or network share target.
+- Local drives, Windows SMB network shares and S3-compatible cloud storage only. Other network shares such as NFS are not supported.
 - Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on.
 - One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
 - The watcher and startup entry work after user login only.
-- Tested with a 56 GB file (compressible test data), a 1 TB sparse file with small data extents, and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
+- File size tested up to 1 TB with a sparse file (small data extents). Also tested with a 56 GB compressible file and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
 ## Development
@@ -140,8 +142,8 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (790) | `pytest backend/tests -v` |
-| Frontend tests (345) | `npm run test:frontend` |
+| Backend tests (828) | `pytest backend/tests -v` |
+| Frontend tests (348) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
 | Console UI build | `npm run build:console` |

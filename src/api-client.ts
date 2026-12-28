@@ -244,8 +244,20 @@ export const api = {
   updateRetention: (body: unknown) => request("PATCH", "/settings/retention", body),
   runPrune: () => request("POST", "/settings/prune"),
 
-  // SSD
-  ssdStatus: () => request("GET", "/ssd/status") as Promise<SsdStorage>,
+  // SSD / network target
+  ssdStatus: (target?: "primary" | "secondary") =>
+    request(
+      "GET",
+      "/ssd/status",
+      null,
+      target && target !== "primary" ? { target } : undefined
+    ) as Promise<SsdStorage>,
+  testSsd: (target: "primary" | "secondary") =>
+    request("POST", "/ssd/test", { target }) as Promise<{
+      ok: boolean;
+      message: string;
+      status: SsdStorage;
+    }>,
 
   // VSS open-file snapshot service
   vssStatus: () => request("GET", "/vss/status") as Promise<VssStatus>,

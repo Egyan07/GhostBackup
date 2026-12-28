@@ -44,6 +44,7 @@ from chunk_store import (
 )
 from config import CANARY_FILENAME, ConfigManager
 from manifest import ManifestDB
+from network_target import NetworkTargetError, is_unc_path, smb_connect
 from vss import map_to_shadow
 
 logger = logging.getLogger("syncer")
@@ -344,32 +345,54 @@ class _CryptoHelper:
 
 # ── SSD health ────────────────────────────────────────────────────────────────
 
-def get_ssd_status(ssd_path: str) -> dict:
+def get_ssd_status(ssd_path: str, username: str = "", password: str = "") -> dict:
     if not ssd_path:
         return {"status": "not_configured", "error": "No SSD path set in config"}
+    network = is_unc_path(ssd_path)
+    if network:
+        try:
+            smb_connect(ssd_path, username, password)
+        except NetworkTargetError as exc:
+            return {
+                "status": "disconnected",
+                "path":   ssd_path,
+                "error":  str(exc),
+                "network": True,
+            }
     p = Path(ssd_path)
     try:
         if not p.exists():
             return {
                 "status": "disconnected",
                 "path":   ssd_path,
-                "error":  "Path does not exist — drive may be unplugged",
+                "error":  (
+                    "Network share is not reachable — check the path and connection"
+                    if network else "Path does not exist — drive may be unplugged"
+                ),
+                "network": network,
             }
-        usage   = shutil.disk_usage(ssd_path)
-        used_gb = (usage.total - usage.free) / 1024 ** 3
-        free_gb = usage.free  / 1024 ** 3
-        tot_gb  = usage.total / 1024 ** 3
-        fs_type = "unknown"
+        usage: Any
         try:
-            for part in psutil.disk_partitions(all=True):
-                try:
-                    if Path(ssd_path).resolve().is_relative_to(Path(part.mountpoint).resolve()):
-                        fs_type = part.fstype
-                        break
-                except (ValueError, TypeError):
-                    continue
-        except Exception:
-            pass
+            usage = shutil.disk_usage(ssd_path)
+        except OSError:
+            if not network:
+                raise
+            usage = None
+        used_gb = (usage.total - usage.free) / 1024 ** 3 if usage else 0.0
+        free_gb = usage.free  / 1024 ** 3 if usage else 0.0
+        tot_gb  = usage.total / 1024 ** 3 if usage else 0.0
+        fs_type = "smb" if network else "unknown"
+        if not network:
+            try:
+                for part in psutil.disk_partitions(all=True):
+                    try:
+                        if Path(ssd_path).resolve().is_relative_to(Path(part.mountpoint).resolve()):
+                            fs_type = part.fstype
+                            break
+                    except (ValueError, TypeError):
+                        continue
+            except Exception:
+                pass
         return {
             "status":       "ok",
             "path":         ssd_path,
@@ -377,15 +400,17 @@ def get_ssd_status(ssd_path: str) -> dict:
             "available_gb": round(free_gb, 2),
             "total_gb":     round(tot_gb,  2),
             "fs_type":      fs_type,
+            "network":      network,
         }
     except PermissionError:
         return {
             "status": "disconnected",
             "path":   ssd_path,
             "error":  "Permission denied — cannot read drive",
+            "network": network,
         }
     except Exception as e:
-        return {"status": "error", "path": ssd_path, "error": str(e)}
+        return {"status": "error", "path": ssd_path, "error": str(e), "network": network}
 
 
 # ── File utilities ────────────────────────────────────────────────────────────
@@ -411,6 +436,9 @@ def _extended_path(p: Path) -> str:
     # can rewrite the GLOBALROOT path, so pass them through unchanged.
     if s.startswith(WIN_PATH_PREFIX):
         return s
+    if os.name == "nt" and is_unc_path(s):
+        normalized = s.replace("/", "\\")
+        return "\\\\?\\UNC\\" + normalized[2:]
     s = str(p.resolve())
     if os.name == "nt" and not s.startswith(WIN_PATH_PREFIX):
         return WIN_PATH_PREFIX + s
@@ -791,8 +819,36 @@ class LocalSyncer:
 
     # ── Pre-flight ────────────────────────────────────────────────────────────
 
+    def _authenticate_targets(self) -> None:
+        """Connect configured SMB targets and enforce encryption for them."""
+        cfg = self._config
+        targets = (
+            ("Primary", cfg.ssd_path, cfg.smb_primary_username, cfg.smb_primary_password),
+            (
+                "Secondary",
+                cfg.secondary_ssd_path,
+                cfg.smb_secondary_username,
+                cfg.smb_secondary_password,
+            ),
+        )
+        for label, path, username, password in targets:
+            if not is_unc_path(path):
+                continue
+            if not self._crypto.enabled:
+                raise RuntimeError("Encryption must be enabled for an SMB network share target")
+            try:
+                smb_connect(path, username, password)
+            except NetworkTargetError as exc:
+                if label == "Primary":
+                    raise
+                logger.warning(f"Secondary SMB target connection failed: {exc}")
+
     def check_ssd(self) -> dict:
-        return get_ssd_status(self._config.ssd_path)
+        return get_ssd_status(
+            self._config.ssd_path,
+            username=self._config.smb_primary_username,
+            password=self._config.smb_primary_password,
+        )
 
     def hash_file(self, path) -> str:
         """Return the sparse or xxHash of a file at the given path."""
@@ -1148,6 +1204,7 @@ class LocalSyncer:
         partial writes being mistaken for valid backups.
         Returns the final backup path as a string.
         """
+        self._authenticate_targets()
         if (
             self._use_chunked()
             and dest_root_override is None
@@ -1269,6 +1326,7 @@ class LocalSyncer:
         An existing file at the destination is left alone unless overwrite is set.
         When use_original_path is on, each file goes back to its original_path.
         """
+        self._authenticate_targets()
         dest_root = None if use_original_path else Path(destination).resolve()
         if dest_root is not None:
             dest_root.mkdir(parents=True, exist_ok=True)
@@ -1486,6 +1544,7 @@ class LocalSyncer:
         Recommended to run monthly to catch silent SSD corruption early.
         Returns {verified, failed, missing, errors}.
         """
+        self._authenticate_targets()
         verified = 0
         failed   = 0
         missing  = 0
@@ -1546,6 +1605,7 @@ class LocalSyncer:
         Returns {verified, failed, missing, errors}. With count_files=True it
         also adds per-file counts files_verified, files_failed, files_missing.
         """
+        self._authenticate_targets()
         verified = 0
         failed   = 0
         missing  = 0
@@ -1660,6 +1720,7 @@ class LocalSyncer:
         guard_days: int,
         all_versions_days: Optional[int] = None,
     ) -> dict:
+        self._authenticate_targets()
         now              = datetime.now(timezone.utc)
         guard_cutoff     = now - timedelta(days=guard_days)
         daily_cutoff     = now - timedelta(days=daily_days)

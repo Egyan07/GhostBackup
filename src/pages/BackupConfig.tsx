@@ -10,7 +10,17 @@ import type {
   VssStatus,
 } from "../types";
 
-function SsdDriveStatus({ path, refreshKey }: { path?: string; refreshKey?: number }) {
+function SsdDriveStatus({
+  path,
+  refreshKey,
+  target = "primary",
+  optional = false,
+}: {
+  path?: string;
+  refreshKey?: number;
+  target?: "primary" | "secondary";
+  optional?: boolean;
+}) {
   const [status, setStatus] = useState<SsdStorage | null>(null);
 
   useEffect(() => {
@@ -19,10 +29,12 @@ function SsdDriveStatus({ path, refreshKey }: { path?: string; refreshKey?: numb
       return;
     }
     api
-      .ssdStatus()
+      .ssdStatus(target)
       .then(setStatus)
       .catch(() => setStatus(null));
-  }, [path, refreshKey]);
+  }, [path, refreshKey, target]);
+
+  if (!path && optional) return null;
 
   if (!path)
     return (
@@ -83,6 +95,10 @@ export default function BackupConfig() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [ssdRefresh, setSsdRefresh] = useState(0);
+  const [smbPrimaryPassword, setSmbPrimaryPassword] = useState("");
+  const [smbSecondaryPassword, setSmbSecondaryPassword] = useState("");
+  const [targetBusy, setTargetBusy] = useState<"primary" | "secondary" | null>(null);
+  const [targetMessage, setTargetMessage] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [vss, setVss] = useState<VssStatus | null>(null);
   const [cloud, setCloud] = useState<CloudStatus | null>(null);
@@ -133,6 +149,11 @@ export default function BackupConfig() {
 
   const buildPayload = (c: BackupConfigType) => ({
     ssd_path: c.ssd_path,
+    secondary_ssd_path: c.secondary_ssd_path || "",
+    smb_primary_username: c.smb_primary_username || "",
+    smb_secondary_username: c.smb_secondary_username || "",
+    ...(smbPrimaryPassword.trim() ? { smb_primary_password: smbPrimaryPassword.trim() } : {}),
+    ...(smbSecondaryPassword.trim() ? { smb_secondary_password: smbSecondaryPassword.trim() } : {}),
     schedule_time: c.schedule?.time,
     timezone: c.schedule?.timezone,
     concurrency: c.performance?.concurrency,
@@ -148,6 +169,19 @@ export default function BackupConfig() {
     setError(null);
     try {
       await api.updateConfig(buildPayload(cfg));
+      setCfg((c) =>
+        c
+          ? {
+              ...c,
+              has_smb_primary_password:
+                c.has_smb_primary_password || Boolean(smbPrimaryPassword.trim()),
+              has_smb_secondary_password:
+                c.has_smb_secondary_password || Boolean(smbSecondaryPassword.trim()),
+            }
+          : c
+      );
+      setSmbPrimaryPassword("");
+      setSmbSecondaryPassword("");
       setSsdRefresh((n) => n + 1);
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
@@ -155,6 +189,38 @@ export default function BackupConfig() {
       setError(e as Error);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const testTarget = async (target: "primary" | "secondary") => {
+    setTargetBusy(target);
+    setError(null);
+    setTargetMessage(null);
+    try {
+      await api.updateConfig(buildPayload(cfg));
+      setCfg((c) =>
+        c
+          ? {
+              ...c,
+              has_smb_primary_password:
+                c.has_smb_primary_password || Boolean(smbPrimaryPassword.trim()),
+              has_smb_secondary_password:
+                c.has_smb_secondary_password || Boolean(smbSecondaryPassword.trim()),
+            }
+          : c
+      );
+      setSmbPrimaryPassword("");
+      setSmbSecondaryPassword("");
+      setSsdRefresh((n) => n + 1);
+      if (!api.testSsd) throw new Error("Target connection test is not available");
+      const res = await api.testSsd(target);
+      setTargetMessage(
+        `${target === "primary" ? "Primary" : "Secondary"}: ${res.message || "Connection OK"}`
+      );
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setTargetBusy(null);
     }
   };
 
@@ -256,6 +322,26 @@ export default function BackupConfig() {
     }
   };
 
+  const pickSecondary = async () => {
+    if (!window.ghostbackup?.openDirectory) return;
+    const p = await window.ghostbackup.openDirectory();
+    if (!p) return;
+    const updated = { ...cfg, secondary_ssd_path: p };
+    setCfg(updated);
+    setSaving(true);
+    setError(null);
+    try {
+      await api.updateConfig(buildPayload(updated));
+      setSsdRefresh((n) => n + 1);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+    } catch (e) {
+      setError(e as Error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const pickFolderPath = async () => {
     if (!window.ghostbackup?.openDirectory) return;
     const p = await window.ghostbackup.openDirectory();
@@ -333,6 +419,16 @@ export default function BackupConfig() {
     );
 
   const sources = cfg.sources || cfg.sites || [];
+  const isUnc = (p?: string) => Boolean(p && (p.startsWith("\\\\") || p.startsWith("//")));
+  const primarySmb =
+    isUnc(cfg.ssd_path) ||
+    Boolean(cfg.smb_primary_username) ||
+    Boolean(cfg.has_smb_primary_password);
+  const secondarySmb =
+    isUnc(cfg.secondary_ssd_path) ||
+    Boolean(cfg.smb_secondary_username) ||
+    Boolean(cfg.has_smb_secondary_password);
+  const networkTargetUsed = isUnc(cfg.ssd_path) || isUnc(cfg.secondary_ssd_path);
   const cloudEnabled = cfg.cloud?.enabled ?? false;
   const cloudSummary = (() => {
     if (!cloud) return "Cloud status is not available.";
@@ -359,14 +455,14 @@ export default function BackupConfig() {
       <div className="card mb-16">
         <div className="card-head">
           <div className="card-title">Backup destination</div>
-          <span className="text-xs text-tertiary">Local SSD</span>
+          <span className="text-xs text-tertiary">Local drive or SMB share</span>
         </div>
         <div className="flex gap-10 items-center mb-12" style={{ marginTop: 14 }}>
           <input
             className="fi flex-1"
             value={cfg.ssd_path || ""}
             onChange={(e) => setCfg((c) => (c ? { ...c, ssd_path: e.target.value } : c))}
-            placeholder="e.g. D:\GhostBackup  or  E:\Backups\Accounts"
+            placeholder="e.g. D:\GhostBackup  or  \\server\share\GhostBackup"
           />
           <button className="btn btn-secondary btn-sm" onClick={pickSsd}>
             Browse…
@@ -376,6 +472,122 @@ export default function BackupConfig() {
           </button>
         </div>
         <SsdDriveStatus path={cfg.ssd_path} refreshKey={ssdRefresh} />
+        <label className="input-label mt-12">Secondary target (optional)</label>
+        <div className="flex gap-10 items-center mb-12">
+          <input
+            className="fi flex-1"
+            value={cfg.secondary_ssd_path || ""}
+            onChange={(e) => setCfg((c) => (c ? { ...c, secondary_ssd_path: e.target.value } : c))}
+            placeholder="e.g. E:\Backup2  or  \\server\share\Backup2"
+          />
+          <button className="btn btn-secondary btn-sm" onClick={pickSecondary}>
+            Browse…
+          </button>
+        </div>
+        {cfg.secondary_ssd_path && (
+          <SsdDriveStatus
+            path={cfg.secondary_ssd_path}
+            refreshKey={ssdRefresh}
+            target="secondary"
+            optional
+          />
+        )}
+        {networkTargetUsed && cfg.encryption_active === false && (
+          <div className="text-xs text-red mt-12">
+            Encryption must be enabled for an SMB network share target.
+          </div>
+        )}
+        {(primarySmb || secondarySmb) && (
+          <div className="mt-12">
+            {primarySmb && (
+              <div className="mb-10">
+                <label className="input-label">Primary SMB login (optional)</label>
+                <div className="flex gap-10 items-center">
+                  <input
+                    className="fi flex-1"
+                    aria-label="Primary SMB username"
+                    value={cfg.smb_primary_username || ""}
+                    onChange={(e) =>
+                      setCfg((c) => (c ? { ...c, smb_primary_username: e.target.value } : c))
+                    }
+                    placeholder="DOMAIN\user or user@domain"
+                    autoComplete="off"
+                  />
+                  <input
+                    className="fi flex-1"
+                    aria-label="Primary SMB password"
+                    type="password"
+                    value={smbPrimaryPassword}
+                    onChange={(e) => setSmbPrimaryPassword(e.target.value)}
+                    placeholder={
+                      cfg.has_smb_primary_password
+                        ? "Saved in Credential Manager (leave blank to keep)"
+                        : "Share password"
+                    }
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    aria-label="Test primary target connection"
+                    onClick={() => testTarget("primary")}
+                    disabled={Boolean(targetBusy)}
+                  >
+                    {targetBusy === "primary" ? "Testing…" : "Test connection"}
+                  </button>
+                </div>
+              </div>
+            )}
+            {secondarySmb && (
+              <div className="mb-10">
+                <label className="input-label">Secondary SMB login (optional)</label>
+                <div className="flex gap-10 items-center">
+                  <input
+                    className="fi flex-1"
+                    aria-label="Secondary SMB username"
+                    value={cfg.smb_secondary_username || ""}
+                    onChange={(e) =>
+                      setCfg((c) => (c ? { ...c, smb_secondary_username: e.target.value } : c))
+                    }
+                    placeholder="DOMAIN\user or user@domain"
+                    autoComplete="off"
+                  />
+                  <input
+                    className="fi flex-1"
+                    aria-label="Secondary SMB password"
+                    type="password"
+                    value={smbSecondaryPassword}
+                    onChange={(e) => setSmbSecondaryPassword(e.target.value)}
+                    placeholder={
+                      cfg.has_smb_secondary_password
+                        ? "Saved in Credential Manager (leave blank to keep)"
+                        : "Share password"
+                    }
+                    autoComplete="new-password"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    aria-label="Test secondary target connection"
+                    onClick={() => testTarget("secondary")}
+                    disabled={Boolean(targetBusy)}
+                  >
+                    {targetBusy === "secondary" ? "Testing…" : "Test connection"}
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="text-xs text-tertiary">
+              Leave the login blank to use the current Windows user. Passwords are stored in Windows
+              Credential Manager. SMB targets need encryption enabled.
+            </div>
+            {targetMessage && (
+              <div className="text-xs mt-8" role="status">
+                {targetMessage}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="grid-2 mb-16">

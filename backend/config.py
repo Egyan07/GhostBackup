@@ -19,6 +19,8 @@ from zoneinfo import available_timezones
 import yaml  # type: ignore[import-untyped]
 from pydantic import BaseModel, Field
 
+from network_target import is_unc_path, validate_unc_path
+
 logger = logging.getLogger("config")
 
 _keyring: Any = None
@@ -82,6 +84,8 @@ def _validate_smtp_settings(smtp: dict) -> None:
 DEFAULTS: dict = {
     "ssd_path":           "",
     "secondary_ssd_path": "",
+    "smb_primary_username":   "",
+    "smb_secondary_username": "",
 
     "encryption": {
         "enabled": True,
@@ -304,6 +308,26 @@ class ConfigManager:
             ):
                 self._data[key] = deepcopy(DEFAULTS[key])
                 repaired.append(key)
+                continue
+            if is_unc_path(value):
+                try:
+                    self._data[key] = validate_unc_path(value)
+                except ValueError:
+                    self._data[key] = ""
+                    repaired.append(key)
+
+        for key in ("smb_primary_username", "smb_secondary_username"):
+            value = self._data.get(key, "")
+            if (
+                not isinstance(value, str)
+                or len(value) > 256
+                or "\x00" in value
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+            ):
+                self._data[key] = ""
+                repaired.append(key)
+            else:
+                self._data[key] = value.strip()
 
         for section, defaults in DEFAULTS.items():
             if isinstance(defaults, dict) and not isinstance(self._data.get(section), dict):
@@ -311,6 +335,11 @@ class ConfigManager:
                 repaired.append(section)
 
         check("encryption", "enabled", lambda v: isinstance(v, bool))
+        if not self._data["encryption"]["enabled"]:
+            for key in ("ssd_path", "secondary_ssd_path"):
+                if is_unc_path(self._data.get(key, "")):
+                    self._data[key] = ""
+                    repaired.append(key)
 
         check("schedule", "time", lambda v: isinstance(v, str) and bool(
             re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v)))
@@ -603,6 +632,22 @@ class ConfigManager:
     @property
     def secondary_ssd_path(self) -> str:
         return self._data.get("secondary_ssd_path", "")
+
+    @property
+    def smb_primary_username(self) -> str:
+        return str(self._data.get("smb_primary_username", "") or "")
+
+    @property
+    def smb_secondary_username(self) -> str:
+        return str(self._data.get("smb_secondary_username", "") or "")
+
+    @property
+    def smb_primary_password(self) -> str:
+        return self._get_secret("smb_primary_password", "GHOSTBACKUP_SMB_PRIMARY_PASSWORD")
+
+    @property
+    def smb_secondary_password(self) -> str:
+        return self._get_secret("smb_secondary_password", "GHOSTBACKUP_SMB_SECONDARY_PASSWORD")
 
     # ── Encryption ────────────────────────────────────────────────────────────
 
@@ -963,7 +1008,25 @@ class ConfigManager:
                 if not isinstance(v, str):
                     raise ValueError(f"{path_key} must be a string")
                 if v and ("\x00" in v or v.startswith("http://") or v.startswith("https://")):
-                    raise ValueError(f"{path_key} must be a local filesystem path, not a URL")
+                    raise ValueError(f"{path_key} must be a local folder or SMB share path, not a URL")
+                if is_unc_path(v):
+                    try:
+                        updates[path_key] = validate_unc_path(v)
+                    except ValueError as exc:
+                        raise ValueError(f"{path_key}: {exc}") from exc
+        for user_key in ("smb_primary_username", "smb_secondary_username"):
+            if user_key in updates:
+                v = updates[user_key]
+                if not isinstance(v, str):
+                    raise ValueError(f"{user_key} must be a string")
+                v = v.strip()
+                if len(v) > 256 or "\x00" in v or any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+                    raise ValueError(f"{user_key} is invalid")
+                updates[user_key] = v
+        new_ssd_path = updates.get("ssd_path", self._data.get("ssd_path", ""))
+        new_secondary_path = updates.get("secondary_ssd_path", self._data.get("secondary_ssd_path", ""))
+        if (is_unc_path(str(new_ssd_path)) or is_unc_path(str(new_secondary_path))) and not self.encryption_config_enabled:
+            raise ValueError("Encryption must be enabled before using an SMB network share target")
         if "schedule_time" in updates:
             if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(updates["schedule_time"])):
                 raise ValueError("schedule_time must be HH:MM (00:00–23:59)")
@@ -1085,6 +1148,8 @@ class ConfigManager:
         mapping = {
             "ssd_path":                  ("ssd_path",),
             "secondary_ssd_path":        ("secondary_ssd_path",),
+            "smb_primary_username":      ("smb_primary_username",),
+            "smb_secondary_username":    ("smb_secondary_username",),
             "schedule_time":             ("schedule",    "time"),
             "timezone":                  ("schedule",    "timezone"),
             "concurrency":               ("performance", "concurrency"),
@@ -1221,6 +1286,8 @@ class ConfigManager:
         safe["encryption_active"]   = self.encryption_enabled
         safe["hkdf_salt_active"]     = bool(self.hkdf_salt != b"ghostbackup-stream-v1")
         safe["compliance_min_days"] = self.compliance_min_days
+        safe["has_smb_primary_password"] = bool(self.smb_primary_password)
+        safe["has_smb_secondary_password"] = bool(self.smb_secondary_password)
         return safe
 
     # ── Logging ───────────────────────────────────────────────────────────────

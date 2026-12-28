@@ -58,6 +58,7 @@ from ransomware import (
     security_status,
 )
 from reporter import Reporter, AlertLevel, build_health_report_html
+from network_target import is_unc_path, probe_target_writable
 from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
@@ -331,7 +332,7 @@ async def lifespan(app: FastAPI):
         last_status = None
         while not _ssd_poll_stop.is_set():
             try:
-                status = get_ssd_status(_config.ssd_path)
+                status = _ssd_status_payload(_config)
                 current = status.get("status")
                 if last_status is not None and current != last_status:
                     level: AlertLevel = "warn" if current == "ok" else "error"
@@ -487,6 +488,10 @@ class ConsoleSettingsRequest(BaseModel):
 class ConfigUpdateRequest(BaseModel):
     ssd_path:                  Optional[str]       = None
     secondary_ssd_path:        Optional[str]       = None
+    smb_primary_username:      Optional[str]       = None
+    smb_secondary_username:    Optional[str]       = None
+    smb_primary_password:      Optional[str]       = None
+    smb_secondary_password:    Optional[str]       = None
     schedule_time:             Optional[str]       = None
     timezone:                  Optional[str]       = None
     concurrency:               Optional[int]       = None
@@ -498,6 +503,10 @@ class ConfigUpdateRequest(BaseModel):
     exclude_patterns:          Optional[list[str]] = None
     watcher_enabled:           Optional[bool]      = None
     circuit_breaker_threshold: Optional[float]     = None
+
+
+class SsdTestRequest(BaseModel):
+    target: Literal["primary", "secondary"] = "primary"
 
 
 class CloudSettingsRequest(BaseModel):
@@ -584,6 +593,29 @@ class RetentionUpdateRequest(BaseModel):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _ssd_status_payload(
+    cfg: ConfigManager, target: Literal["primary", "secondary"] = "primary"
+) -> dict:
+    if target == "secondary":
+        path = getattr(cfg, "secondary_ssd_path", "")
+        if not isinstance(path, str) or not path:
+            return {
+                "status": "not_configured",
+                "path": "",
+                "error": "No secondary target set in config",
+            }
+        return get_ssd_status(
+            path,
+            username=getattr(cfg, "smb_secondary_username", ""),
+            password=getattr(cfg, "smb_secondary_password", ""),
+        )
+    return get_ssd_status(
+        cfg.ssd_path,
+        username=getattr(cfg, "smb_primary_username", ""),
+        password=getattr(cfg, "smb_primary_password", ""),
+    )
+
 
 def _cloud_status_payload(
     cfg: Optional[ConfigManager] = None,
@@ -1879,11 +1911,11 @@ async def health_deep(request: Request,
     from syncer import get_ssd_status
 
     # SSD
-    ssd = get_ssd_status(cfg.ssd_path)
+    ssd = _ssd_status_payload(cfg)
     ssd_connected = ssd.get("status") == "ok"
     ssd_free_gb = ssd.get("available_gb", 0)
 
-    secondary_ssd = get_ssd_status(cfg.secondary_ssd_path) if cfg.secondary_ssd_path else None
+    secondary_ssd = _ssd_status_payload(cfg, "secondary") if cfg.secondary_ssd_path else None
     secondary_connected = secondary_ssd.get("status") == "ok" if secondary_ssd else None
 
     # Last backup
@@ -1970,8 +2002,47 @@ async def health_deep(request: Request,
 
 
 @app.get("/ssd/status")
-async def ssd_status(cfg: ConfigManager = Depends(provide_config)):
-    return get_ssd_status(cfg.ssd_path)
+async def ssd_status(
+    target: Literal["primary", "secondary"] = "primary",
+    cfg: ConfigManager = Depends(provide_config),
+):
+    return _ssd_status_payload(cfg, target)
+
+
+@app.post("/ssd/test")
+@_limiter.limit("10/minute")
+async def test_ssd_target(
+    request: Request,
+    req: SsdTestRequest,
+    cfg: ConfigManager = Depends(provide_config),
+):
+    if req.target == "secondary":
+        path = cfg.secondary_ssd_path
+        username = getattr(cfg, "smb_secondary_username", "")
+        password = getattr(cfg, "smb_secondary_password", "")
+    else:
+        path = cfg.ssd_path
+        username = getattr(cfg, "smb_primary_username", "")
+        password = getattr(cfg, "smb_primary_password", "")
+    if not path:
+        raise HTTPException(400, f"No {req.target} target is configured")
+    if is_unc_path(path) and not cfg.encryption_enabled:
+        raise HTTPException(
+            400, "Encryption must be enabled for an SMB network share target"
+        )
+
+    def _check() -> dict:
+        status = get_ssd_status(path, username=username, password=password)
+        if status.get("status") != "ok":
+            raise RuntimeError(str(status.get("error") or "Target is not reachable"))
+        probe_target_writable(path)
+        return status
+
+    try:
+        status = await asyncio.to_thread(_check)
+    except Exception as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "message": "Connection OK", "status": status}
 
 
 @app.get("/vss/status")
@@ -2354,7 +2425,7 @@ async def dashboard(cfg: ConfigManager = Depends(provide_config),
         full_last = manifest.get_run(int(last["id"]))
         if isinstance(full_last, dict):
             last = full_last
-    ssd  = get_ssd_status(cfg.ssd_path)
+    ssd  = _ssd_status_payload(cfg)
     last_verify = manifest.get_last_verify()
     if not isinstance(last_verify, dict):
         last_verify = None
@@ -2549,7 +2620,54 @@ async def update_config(req: ConfigUpdateRequest,
                         scheduler: BackupScheduler = Depends(get_scheduler),
                         watcher: FileWatcher = Depends(get_watcher)):
     updates         = req.model_dump(exclude_none=True)
+    supplied_passwords = {
+        "smb_primary_password": updates.pop("smb_primary_password", None),
+        "smb_secondary_password": updates.pop("smb_secondary_password", None),
+    }
     watcher_enabled = updates.get("watcher_enabled")
+    for username_key, password_key, env_var in (
+        ("smb_primary_username", "smb_primary_password", "GHOSTBACKUP_SMB_PRIMARY_PASSWORD"),
+        ("smb_secondary_username", "smb_secondary_password", "GHOSTBACKUP_SMB_SECONDARY_PASSWORD"),
+    ):
+        if username_key in updates and updates[username_key] is not None:
+            supplied_name = str(updates[username_key]).strip()
+        else:
+            supplied_name = str(getattr(cfg, username_key, "") or "")
+        supplied_password = supplied_passwords[password_key]
+        if isinstance(supplied_password, str) and supplied_password.strip():
+            if not supplied_name:
+                raise HTTPException(
+                    400, f"A username is required when saving {password_key}"
+                )
+            continue
+        if supplied_password is not None and not isinstance(supplied_password, str):
+            raise HTTPException(400, f"{password_key} must be a string")
+        if not supplied_name:
+            continue
+        existing_name = str(getattr(cfg, username_key, "") or "")
+        existing_password = str(getattr(cfg, password_key, "") or "")
+        if supplied_name != existing_name or not existing_password:
+            raise HTTPException(
+                400,
+                f"SMB password is required for {username_key}. Save it once so it can be "
+                f"stored in Windows Credential Manager, or set {env_var}.",
+            )
+    try:
+        cfg.validate_update(updates)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    for password_key, env_var in (
+        ("smb_primary_password", "GHOSTBACKUP_SMB_PRIMARY_PASSWORD"),
+        ("smb_secondary_password", "GHOSTBACKUP_SMB_SECONDARY_PASSWORD"),
+    ):
+        value = supplied_passwords[password_key]
+        if isinstance(value, str) and value.strip():
+            if not cfg.save_secret(password_key, value):
+                raise HTTPException(
+                    400,
+                    f"Could not save the SMB password in Windows Credential Manager. "
+                    f"Set {env_var} instead.",
+                )
     try:
         ignored = cfg.update(updates)
     except ValueError as exc:
