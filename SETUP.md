@@ -15,7 +15,24 @@ After install, GhostBackup stores its data in `%APPDATA%\ghostbackup`:
 
 On first launch, GhostBackup creates the encryption key and shows a dialog. Copy the key to a separate device and click **I have saved the key**. You can copy it again in **Settings → Encryption → Copy Key**. The key is also saved at `%APPDATA%\ghostbackup\.env.local`. If you lose the key, your backups cannot be opened.
 
-The setup steps below are for a source install. The optional features, maintenance, tests and key rotation sections apply to both.
+## Installed Linux app
+
+The `.AppImage` and `.deb` packages include Python and all backend packages. You do not need to install Python, Node.js or Rust.
+
+Download the package from the [releases page](https://github.com/Egyan07/GhostBackup/releases).
+
+```bash
+# AppImage: make it executable and run it
+chmod +x GhostBackup-*.AppImage
+./GhostBackup-*.AppImage
+
+# Or install the deb package
+sudo apt install ./GhostBackup-*.deb
+```
+
+On Linux, GhostBackup stores its data in `~/.config/ghostbackup`. The first launch creates the encryption key and shows a dialog. Save the key separately before you continue. SMB shares, VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+
+The source build steps below are for developers. The optional features, maintenance, tests and key rotation sections apply to both.
 
 ## Prerequisites
 

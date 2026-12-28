@@ -55,18 +55,20 @@ start.bat
 
 `install.bat` installs the dependencies, builds the Rust helpers, installs the VSS service (Windows asks for administrator rights), and asks where your files are and where the backups should go. It writes `backend/config/config.yaml` and prints the encryption key once. Copy the key to a safe place before you close the window. If you lose it, the backups cannot be opened.
 
-On Linux:
+On Linux, download the AppImage or `.deb` package from the [releases page](https://github.com/Egyan07/GhostBackup/releases). You do not need Python, Node.js or Rust. AppImage:
 
 ```bash
-git clone https://github.com/Egyan07/GhostBackup.git
-cd GhostBackup
-python -m pip install -r backend/requirements.txt
-python scripts/build_storage.py
-npm install --legacy-peer-deps
-npm run dev          # development app
-# or build packages:
-python scripts/bundle_python.py && npm run build && npx electron-builder --linux --publish never
+chmod +x GhostBackup-*.AppImage
+./GhostBackup-*.AppImage
 ```
+
+Deb package:
+
+```bash
+sudo apt install ./GhostBackup-*.deb
+```
+
+Source builds are for contributors. See [Development](#development).
 
 More steps are in [SETUP.md](SETUP.md).
 
@@ -228,6 +230,8 @@ pip install -r backend/requirements.txt
 npm install --legacy-peer-deps
 npm run dev          # Vite on port 3000 plus Electron
 ```
+
+On Linux, build the AppImage and deb packages with `python scripts/bundle_python.py && npm run build && npx electron-builder --linux --publish never`.
 
 | Check | Command |
 |---|---|
