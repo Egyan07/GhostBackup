@@ -21,6 +21,9 @@ logger = logging.getLogger("chunk_store")
 CHUNK_DIR = Path(".ghostbackup") / "chunks"
 AVG_CHUNK_BYTES = 512 * 1024
 RECIPE_FORMAT = "gbchunk1"
+SPARSE_RECIPE_FORMAT = "gbchunk2"
+SPARSE_HASH_PREFIX = "sparse1:"
+SPARSE_MIN_HOLE = 64 * 1024
 _CHUNK_MAGIC = b"GBCH1"
 _CHUNK_VERSION = 1
 _CHUNK_HEADER = struct.Struct(">5sBBQ")
@@ -37,6 +40,86 @@ except Exception:  # pragma: no cover - extension is built by install scripts
 
 def storage_available() -> bool:
     return _engine is not None
+
+
+def sparse_available() -> bool:
+    return _engine is not None and hasattr(_engine, "sparse_ranges")
+
+
+def sparse_ranges(path: str, min_hole: int = SPARSE_MIN_HOLE) -> list[tuple[int, int]]:
+    if not sparse_available():
+        raise RuntimeError("Storage engine is not available")
+    return [(int(offset), int(length)) for offset, length in _engine.sparse_ranges(path, min_hole)]
+
+
+def is_sparse_layout(ranges: list[tuple[int, int]], size: int) -> bool:
+    return size > 0 and list(ranges) != [(0, size)]
+
+
+def sparse_layout_for_path(
+    path: str, size: int, min_hole: int = SPARSE_MIN_HOLE
+) -> Optional[list[tuple[int, int]]]:
+    """Return data ranges when the file has skippable holes, otherwise None."""
+    if not sparse_available() or size <= 0:
+        return None
+    try:
+        ranges = sparse_ranges(path, min_hole)
+    except Exception:
+        return None
+    if not is_sparse_layout(ranges, size):
+        return None
+    return list(ranges)
+
+
+def validate_sparse_ranges(raw_ranges: Any, size: int) -> list[tuple[int, int]]:
+    if not isinstance(raw_ranges, list):
+        raise ValueError("Invalid sparse ranges in recipe")
+    ranges: list[tuple[int, int]] = []
+    previous_end = 0
+    for item in raw_ranges:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("Invalid sparse range entry")
+        offset, length = item
+        if (
+            isinstance(offset, bool) or not isinstance(offset, int)
+            or isinstance(length, bool) or not isinstance(length, int)
+        ):
+            raise ValueError("Invalid sparse range values")
+        if length <= 0 or offset < previous_end or offset + length > size:
+            raise ValueError("Invalid sparse range bounds")
+        ranges.append((offset, length))
+        previous_end = offset + length
+    return ranges
+
+
+def sparse_hash_layout(path: str, ranges: list[tuple[int, int]], size: int) -> str:
+    if not sparse_available():
+        raise RuntimeError("Storage engine is not available")
+    try:
+        return str(_engine.sparse_hash_layout(path, ranges, size))
+    except Exception as exc:
+        raise RuntimeError(str(exc)) from exc
+
+
+def sparse_hasher(ranges: list[tuple[int, int]], size: int) -> Any:
+    if not sparse_available():
+        raise RuntimeError("Storage engine is not available")
+    return _engine.SparseHasher(ranges, size)
+
+
+def open_sparse_writer(path: str, size: int) -> Any:
+    if not sparse_available():
+        raise RuntimeError("Storage engine is not available")
+    return _engine.SparseWriter(path, size)
+
+
+def open_sparse_chunker(
+    path: str, avg_size: int = AVG_CHUNK_BYTES, min_hole: int = SPARSE_MIN_HOLE
+) -> tuple[list[tuple[int, int]], Any]:
+    if not sparse_available():
+        raise RuntimeError("Storage engine is not available")
+    chunker = _engine.SparseFileChunker(path, avg_size, min_hole)
+    return [(int(offset), int(length)) for offset, length in chunker.ranges], chunker
 
 
 def iter_file_chunks(path: str, avg_size: int = AVG_CHUNK_BYTES) -> Iterator[tuple[str, bytes]]:
@@ -67,7 +150,7 @@ def chunk_rel_path(hash_hex: str, key_fingerprint: str) -> Path:
     return CHUNK_DIR / key_fingerprint / hash_hex[:2] / f"{hash_hex}.gbc"
 
 
-def _validate_recipe_chunk(entry: Any) -> dict:
+def _validate_recipe_chunk(entry: Any, sparse: bool = False) -> dict:
     if not isinstance(entry, dict):
         raise ValueError("Invalid chunk entry in recipe")
     hash_hex = entry.get("hash")
@@ -79,23 +162,86 @@ def _validate_recipe_chunk(entry: Any) -> dict:
         raise ValueError("Invalid chunk key fingerprint in recipe")
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         raise ValueError("Invalid chunk size in recipe")
-    return {"hash": hash_hex, "key_fingerprint": key_fp, "size": size}
+    record = {"hash": hash_hex, "key_fingerprint": key_fp, "size": size}
+    if sparse:
+        offset = entry.get("offset")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("Invalid chunk offset in recipe")
+        record["offset"] = offset
+    return record
+
+
+def _validate_sparse_chunks(
+    ranges: list[tuple[int, int]], chunks: list[dict], size: int
+) -> None:
+    if not ranges:
+        if chunks:
+            raise ValueError("Sparse recipe has chunks but no data ranges")
+        return
+    range_index = 0
+    position = ranges[0][0]
+    for chunk in chunks:
+        offset = chunk["offset"]
+        length = chunk["size"]
+        if length <= 0:
+            raise ValueError("Invalid sparse chunk size in recipe")
+        while range_index < len(ranges) and offset >= ranges[range_index][0] + ranges[range_index][1]:
+            range_offset, range_length = ranges[range_index]
+            if position != range_offset + range_length:
+                raise ValueError("Sparse chunks do not cover data ranges")
+            range_index += 1
+            if range_index < len(ranges):
+                position = ranges[range_index][0]
+        if range_index >= len(ranges):
+            raise ValueError("Sparse chunk is outside data ranges")
+        range_offset, range_length = ranges[range_index]
+        if offset != position or offset + length > range_offset + range_length:
+            raise ValueError("Sparse chunks do not match data ranges")
+        position += length
+    while range_index < len(ranges):
+        range_offset, range_length = ranges[range_index]
+        if position != range_offset + range_length:
+            raise ValueError("Sparse chunks do not cover data ranges")
+        range_index += 1
+        if range_index < len(ranges):
+            position = ranges[range_index][0]
 
 
 def _parse_recipe_object(raw: Any) -> dict:
-    if not isinstance(raw, dict) or raw.get("format") != RECIPE_FORMAT:
+    if not isinstance(raw, dict):
+        raise RuntimeError("Invalid backup recipe format")
+    fmt = raw.get("format")
+    if fmt not in (RECIPE_FORMAT, SPARSE_RECIPE_FORMAT):
         raise RuntimeError("Invalid backup recipe format")
     chunks_raw = raw.get("chunks")
     if not isinstance(chunks_raw, list):
         raise RuntimeError("Invalid chunk list in backup recipe")
+    size = raw.get("size", 0)
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise RuntimeError("Invalid file size in backup recipe")
+    if fmt == SPARSE_RECIPE_FORMAT:
+        try:
+            ranges = validate_sparse_ranges(raw.get("ranges"), size)
+            chunks = [_validate_recipe_chunk(item, sparse=True) for item in chunks_raw]
+            _validate_sparse_chunks(ranges, chunks, size)
+        except ValueError as exc:
+            raise RuntimeError(f"Invalid sparse backup recipe: {exc}") from exc
+        file_hash = str(raw.get("file_hash", ""))
+        if file_hash and not file_hash.startswith(SPARSE_HASH_PREFIX):
+            raise RuntimeError("Invalid sparse file hash in backup recipe")
+        return {
+            "format": fmt, "file_hash": file_hash, "size": size,
+            "ranges": ranges, "chunks": chunks,
+        }
     try:
         chunks = [_validate_recipe_chunk(item) for item in chunks_raw]
     except ValueError as exc:
         raise RuntimeError(f"Invalid chunk entry in backup recipe: {exc}") from exc
-    size = raw.get("size", 0)
-    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
-        raise RuntimeError("Invalid file size in backup recipe")
-    return {"format": RECIPE_FORMAT, "file_hash": str(raw.get("file_hash", "")), "size": size, "chunks": chunks}
+    return {"format": fmt, "file_hash": str(raw.get("file_hash", "")), "size": size, "chunks": chunks}
+
+
+def recipe_is_sparse(recipe: dict) -> bool:
+    return recipe.get("format") == SPARSE_RECIPE_FORMAT
 
 
 def parse_recipe_bytes(data: bytes) -> dict:

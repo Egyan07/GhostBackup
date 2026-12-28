@@ -7,6 +7,7 @@ for 3-2-1 redundancy.
 """
 
 import fnmatch
+import json
 import logging
 import os
 import shutil
@@ -14,7 +15,7 @@ import struct
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 import psutil
 import xxhash
@@ -22,11 +23,23 @@ import xxhash
 from chunk_store import (
     AVG_CHUNK_BYTES,
     RECIPE_FORMAT,
+    SPARSE_HASH_PREFIX,
+    SPARSE_MIN_HOLE,
+    SPARSE_RECIPE_FORMAT,
     ChunkStore,
+    is_sparse_layout,
     iter_file_chunks,
     load_recipe,
+    open_sparse_chunker,
+    open_sparse_writer,
+    recipe_is_sparse,
     remove_empty_dirs,
+    sparse_available,
+    sparse_hash_layout,
+    sparse_hasher,
+    sparse_layout_for_path,
     storage_available,
+    validate_sparse_ranges,
     write_recipe,
 )
 from config import CANARY_FILENAME, ConfigManager
@@ -42,6 +55,11 @@ _STREAM_MAGIC = b"GBENC1"   # header identifying the streaming AES-GCM format
 _ENCRYPTION_VERSION = b'\x01'  # version prefix for key rotation support
 _NONCE_SIZE = 12             # AES-GCM standard nonce length
 _LEN_SIZE = 4                # uint32 big-endian chunk ciphertext length
+
+# Sparse whole-file container: header + data ranges concatenated (encrypted stream or raw).
+_SPARSE_MAGIC = b"GBSP1"
+_SPARSE_VERSION = b"\x01"
+_SPARSE_META_LIMIT = 64 * 1024 * 1024
 
 
 # ── Encryption helper ─────────────────────────────────────────────────────────
@@ -152,6 +170,75 @@ class _CryptoHelper:
                     on_progress(len(plaintext))
 
     # ── Decrypt (auto-detects streaming vs legacy Fernet) ─────────────────
+
+    def encrypt_ranges_stream(
+        self,
+        src_path: Any,
+        out_file: Any,
+        ranges: list[tuple[int, int]],
+        size: int,
+        chunk_bytes: int,
+        on_progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Encrypt only the data ranges into an existing stream file handle."""
+        if self._aesgcm is None:
+            raise AttributeError("Encryption not initialised")
+        out_file.write(_STREAM_MAGIC)
+        out_file.write(_ENCRYPTION_VERSION)
+        with open(src_path, "rb") as fin:
+            cursor = 0
+            for offset, length in ranges:
+                if offset > cursor:
+                    if on_progress:
+                        on_progress(offset - cursor)
+                    cursor = offset
+                fin.seek(offset)
+                remaining = length
+                while remaining > 0:
+                    plaintext = fin.read(min(chunk_bytes, remaining))
+                    if not plaintext:
+                        raise RuntimeError("Source file changed during backup")
+                    nonce = os.urandom(_NONCE_SIZE)
+                    ciphertext = self._aesgcm.encrypt(nonce, plaintext, None)
+                    out_file.write(struct.pack(">I", len(ciphertext)))
+                    out_file.write(nonce)
+                    out_file.write(ciphertext)
+                    if on_progress:
+                        on_progress(len(plaintext))
+                    remaining -= len(plaintext)
+                cursor = offset + length
+            if cursor < size and on_progress:
+                on_progress(size - cursor)
+        out_file.write(struct.pack(">I", 0))
+
+    def iter_plaintext_stream(self, fin: Any) -> Iterator[bytes]:
+        """Yield plaintext chunks from one encrypted stream, starting at its header."""
+        if self._aesgcm is None:
+            raise RuntimeError("AESGCM decryption not initialised")
+        magic = fin.read(len(_STREAM_MAGIC))
+        if magic != _STREAM_MAGIC:
+            raise RuntimeError("Invalid sparse backup encryption header")
+        version = fin.read(len(_ENCRYPTION_VERSION))
+        if version != _ENCRYPTION_VERSION:
+            raise RuntimeError(f"Unsupported sparse encryption version: {version!r}")
+        while True:
+            hdr = fin.read(_LEN_SIZE)
+            if len(hdr) < _LEN_SIZE:
+                raise RuntimeError("Truncated sparse backup data")
+            ct_len = struct.unpack(">I", hdr)[0]
+            if ct_len == 0:
+                return
+            nonce = fin.read(_NONCE_SIZE)
+            if len(nonce) < _NONCE_SIZE:
+                raise RuntimeError("Truncated sparse backup data")
+            ciphertext = fin.read(ct_len)
+            if len(ciphertext) < ct_len:
+                raise RuntimeError("Truncated sparse backup data")
+            try:
+                plaintext = bytes(self._aesgcm.decrypt(nonce, ciphertext, None))
+            except Exception as exc:
+                raise RuntimeError(f"Could not decrypt sparse backup data: {exc}") from exc
+            yield plaintext
 
     def decrypt_to(
         self,
@@ -367,6 +454,282 @@ def restore_rel_path(f: dict, sources: list[dict]) -> Path:
     return Path(f.get("name") or Path(f.get("backup_path", "")).name)
 
 
+def _hash_source_file(path: Path, chunk_bytes: int = 65536) -> str:
+    """Hash a source file, using the sparse layout hash when it has holes."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size > 0:
+        try:
+            extended = _extended_path(path)
+            ranges = sparse_layout_for_path(extended, size)
+            if ranges is not None:
+                return sparse_hash_layout(extended, ranges, size)
+        except Exception:
+            pass
+    return _hash_file(path, chunk_bytes)
+
+
+def _read_sparse_container_header(fin: Any) -> tuple[int, list[tuple[int, int]]]:
+    magic = fin.read(len(_SPARSE_MAGIC))
+    if magic != _SPARSE_MAGIC:
+        raise RuntimeError("Invalid sparse backup header")
+    version = fin.read(len(_SPARSE_VERSION))
+    if version != _SPARSE_VERSION:
+        raise RuntimeError("Unsupported sparse backup version")
+    raw_length = fin.read(4)
+    if len(raw_length) < 4:
+        raise RuntimeError("Truncated sparse backup header")
+    meta_length = struct.unpack(">I", raw_length)[0]
+    if meta_length > _SPARSE_META_LIMIT:
+        raise RuntimeError("Sparse backup metadata is too large")
+    raw_meta = fin.read(meta_length)
+    if len(raw_meta) < meta_length:
+        raise RuntimeError("Truncated sparse backup metadata")
+    try:
+        meta = json.loads(raw_meta.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Invalid sparse backup metadata") from exc
+    if not isinstance(meta, dict) or meta.get("format") != "gbsparse1":
+        raise RuntimeError("Invalid sparse backup metadata")
+    size = meta.get("size")
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise RuntimeError("Invalid sparse backup size")
+    try:
+        ranges = validate_sparse_ranges(meta.get("ranges"), size)
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid sparse backup ranges: {exc}") from exc
+    return size, ranges
+
+
+def _is_sparse_container(path: Path) -> bool:
+    try:
+        with open(_extended_path(Path(path)), "rb") as fin:
+            _read_sparse_container_header(fin)
+        return True
+    except Exception:
+        return False
+
+
+def _write_sparse_file_container(
+    crypto: _CryptoHelper,
+    src_path: Any,
+    dst_path: Any,
+    ranges: list[tuple[int, int]],
+    size: int,
+    chunk_bytes: int,
+    on_progress: Optional[Callable[[int], None]] = None,
+) -> None:
+    meta = json.dumps(
+        {
+            "format": "gbsparse1",
+            "size": size,
+            "ranges": [[offset, length] for offset, length in ranges],
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    header = _SPARSE_MAGIC + _SPARSE_VERSION + struct.pack(">I", len(meta)) + meta
+    dst_ext = _extended_path(Path(dst_path))
+    src_ext = _extended_path(Path(src_path))
+    with open(dst_ext, "wb") as fout:
+        fout.write(header)
+    if crypto.enabled:
+        with open(dst_ext, "ab") as fout:
+            crypto.encrypt_ranges_stream(
+                src_ext, fout, ranges, size, chunk_bytes, on_progress
+            )
+        return
+    with open(src_ext, "rb") as fin, open(dst_ext, "ab") as fout:
+        cursor = 0
+        for offset, length in ranges:
+            if offset > cursor:
+                if on_progress:
+                    on_progress(offset - cursor)
+                cursor = offset
+            fin.seek(offset)
+            remaining = length
+            while remaining > 0:
+                block = fin.read(min(chunk_bytes, remaining))
+                if not block:
+                    raise RuntimeError("Source file changed during backup")
+                fout.write(block)
+                if on_progress:
+                    on_progress(len(block))
+                remaining -= len(block)
+            cursor = offset + length
+        if cursor < size and on_progress:
+            on_progress(size - cursor)
+
+
+def _iter_sparse_container_events(
+    crypto: _CryptoHelper, src_path: Any
+) -> Iterator[tuple[str, Any, Any]]:
+    with open(_extended_path(Path(src_path)), "rb") as fin:
+        size, ranges = _read_sparse_container_header(fin)
+        yield ("header", size, ranges)
+        data_iter: Iterator[bytes]
+        if crypto.enabled:
+            data_iter = crypto.iter_plaintext_stream(fin)
+        else:
+            def _raw_blocks() -> Iterator[bytes]:
+                while True:
+                    block = fin.read(1024 * 1024)
+                    if not block:
+                        return
+                    yield block
+            data_iter = _raw_blocks()
+        pending = b""
+
+        def _range_blocks(length: int) -> Iterator[bytes]:
+            nonlocal pending
+            remaining = length
+            while remaining > 0:
+                if not pending:
+                    try:
+                        pending = next(data_iter)
+                    except StopIteration as exc:
+                        raise RuntimeError("Sparse backup data is truncated") from exc
+                    if not pending:
+                        continue
+                take = min(remaining, len(pending))
+                block = pending[:take]
+                pending = pending[take:]
+                remaining -= take
+                yield block
+
+        cursor = 0
+        for offset, length in ranges:
+            if offset > cursor:
+                yield ("hole", cursor, offset - cursor)
+            position = offset
+            for block in _range_blocks(length):
+                yield ("data", position, block)
+                position += len(block)
+            cursor = offset + length
+        if cursor < size:
+            yield ("hole", cursor, size - cursor)
+        if pending:
+            raise RuntimeError("Sparse backup data is longer than the file size")
+        try:
+            next(data_iter)
+        except StopIteration:
+            pass
+        else:
+            raise RuntimeError("Sparse backup data is longer than the file size")
+
+
+def _restore_sparse_container(
+    crypto: _CryptoHelper,
+    src_path: Any,
+    tmp_dest: Any,
+    rel_path: str,
+    on_progress: Optional[Callable[[str, int], None]] = None,
+) -> str:
+    events = _iter_sparse_container_events(crypto, src_path)
+    try:
+        header = next(events)
+    except StopIteration as exc:
+        raise RuntimeError("Sparse backup is empty") from exc
+    if header[0] != "header":
+        raise RuntimeError("Invalid sparse backup")
+    _, size, ranges = header
+    writer = open_sparse_writer(_extended_path(Path(tmp_dest)), size)
+    if not writer.sparse and sum(length for _, length in ranges) < size:
+        logger.warning(
+            f"Destination cannot create sparse files; writing zeros for holes: {Path(tmp_dest).name}"
+        )
+
+    def _progress(n: int) -> None:
+        if on_progress:
+            on_progress(str(rel_path), n)
+
+    try:
+        for kind, offset, payload in events:
+            if kind == "hole":
+                length = int(payload)
+                writer.hole(offset, length)
+                _progress(length)
+            else:
+                writer.write(offset, payload)
+                _progress(len(payload))
+    finally:
+        events.close()
+    writer.finish()
+    del writer
+    return sparse_hash_layout(_extended_path(Path(tmp_dest)), ranges, size)
+
+
+def _verify_sparse_container(crypto: _CryptoHelper, path: Any) -> str:
+    events = _iter_sparse_container_events(crypto, path)
+    try:
+        header = next(events)
+        _, size, ranges = header
+        hasher = sparse_hasher(ranges, size)
+        for kind, _offset, payload in events:
+            if kind == "data":
+                hasher.update(payload)
+        return hasher.finish()
+    finally:
+        events.close()
+
+
+def _write_sparse_chunks(
+    recipe: dict[str, Any],
+    tmp_dest: Any,
+    fetch_chunk: Callable[[dict[str, Any]], bytes],
+    rel_path: str,
+    on_progress: Optional[Callable[[str, int], None]] = None,
+) -> str:
+    """Write a sparse chunked recipe; return the restored file's sparse hash."""
+    ranges = recipe["ranges"]
+    size = int(recipe["size"])
+    chunks = recipe["chunks"]
+    writer = open_sparse_writer(_extended_path(Path(tmp_dest)), size)
+    if not writer.sparse and sum(length for _, length in ranges) < size:
+        logger.warning(
+            f"Destination cannot create sparse files; writing zeros for holes: {Path(tmp_dest).name}"
+        )
+
+    def _progress(n: int) -> None:
+        if on_progress:
+            on_progress(str(rel_path), n)
+
+    chunk_index = 0
+    cursor = 0
+    for offset, length in ranges:
+        if offset > cursor:
+            gap = offset - cursor
+            writer.hole(cursor, gap)
+            _progress(gap)
+        position = offset
+        range_end = offset + length
+        while position < range_end:
+            if chunk_index >= len(chunks):
+                raise RuntimeError("Chunk list does not match file size")
+            entry = chunks[chunk_index]
+            if entry["offset"] != position:
+                raise RuntimeError("Chunk offset does not match backup recipe")
+            data = fetch_chunk(entry)
+            if len(data) != entry["size"]:
+                raise RuntimeError("Chunk size does not match backup recipe")
+            writer.write(position, data)
+            _progress(len(data))
+            position += len(data)
+            chunk_index += 1
+        cursor = range_end
+    if chunk_index != len(chunks):
+        raise RuntimeError("Chunk list does not match file size")
+    if cursor < size:
+        gap = size - cursor
+        writer.hole(cursor, gap)
+        _progress(gap)
+    writer.finish()
+    del writer
+    return sparse_hash_layout(_extended_path(Path(tmp_dest)), ranges, size)
+
+
 # ── Core syncer ───────────────────────────────────────────────────────────────
 
 class LocalSyncer:
@@ -432,8 +795,8 @@ class LocalSyncer:
         return get_ssd_status(self._config.ssd_path)
 
     def hash_file(self, path) -> str:
-        """Return the xxHash of a file at the given path."""
-        return _hash_file(Path(path), self._config.chunk_size_bytes)
+        """Return the sparse or xxHash of a file at the given path."""
+        return _hash_source_file(Path(path), self._config.chunk_size_bytes)
 
     def assert_ssd_ready(self) -> None:
         status = self.check_ssd()
@@ -541,7 +904,7 @@ class LocalSyncer:
                 cached = self._manifest.get_file_hash(str(original))
                 if cached and abs(cached["mtime"] - mtime) < 0.001 and cached["size"] == size:
                     try:
-                        file_hash = _hash_file(entry, self._config.chunk_size_bytes)
+                        file_hash = _hash_source_file(entry, self._config.chunk_size_bytes)
                     except (OSError, PermissionError) as e:
                         logger.warning(f"Cannot hash {rel}: {e}")
                         skipped += 1
@@ -560,7 +923,7 @@ class LocalSyncer:
 
             try:
                 if file_hash is None:
-                    file_hash = _hash_file(entry, self._config.chunk_size_bytes)
+                    file_hash = _hash_source_file(entry, self._config.chunk_size_bytes)
             except (OSError, PermissionError) as e:
                 logger.warning(f"Cannot hash {rel}: {e}")
                 if scan_errors is not None:
@@ -661,28 +1024,82 @@ class LocalSyncer:
         expected_hash = str(file_meta.get("xxhash") or "")
         expected_size = int(file_meta.get("size") or 0)
         key_fp = self._chunk_store.key_fingerprint
-        hasher = xxhash.xxh64()
         total = 0
         chunk_records: list[dict] = []
         verify = bool(self._config.verify_checksums)
+        read_src_ext = _extended_path(read_src)
         try:
-            for hash_hex, data in iter_file_chunks(_extended_path(read_src), AVG_CHUNK_BYTES):
-                hasher.update(data)
-                total += len(data)
-                if on_progress:
-                    on_progress(len(data))
-                existing = self._chunk_store.get_existing(hash_hex, key_fp)
-                if existing is None:
-                    self._chunk_store.store_chunk(hash_hex, data, verify=verify)
-                elif existing.get("original_size") != len(data):
-                    raise RuntimeError(f"Chunk size mismatch for existing chunk {hash_hex[:8]}…")
-                chunk_records.append({"hash": hash_hex, "key_fingerprint": key_fp, "size": len(data)})
+            actual_size = Path(read_src_ext).stat().st_size
+        except OSError as e:
+            raise RuntimeError(f"OS error copying {src.name}: {e}") from e
+        sparse_ranges: Optional[list[tuple[int, int]]] = None
+        chunker: Any = None
+        if sparse_available():
+            try:
+                candidate_ranges, chunker = open_sparse_chunker(
+                    read_src_ext, AVG_CHUNK_BYTES, SPARSE_MIN_HOLE
+                )
+            except Exception as e:
+                raise RuntimeError(f"OS error copying {src.name}: {e}") from e
+            if is_sparse_layout(candidate_ranges, actual_size):
+                sparse_ranges = candidate_ranges
+        try:
+            if sparse_ranges is not None:
+                sparse_hasher_obj = sparse_hasher(sparse_ranges, actual_size)
+                for chunk_offset, hash_hex, data in chunker:
+                    if chunk_offset > total:
+                        gap = chunk_offset - total
+                        if on_progress:
+                            on_progress(gap)
+                        total += gap
+                    sparse_hasher_obj.update(data)
+                    total += len(data)
+                    if on_progress:
+                        on_progress(len(data))
+                    existing = self._chunk_store.get_existing(hash_hex, key_fp)
+                    if existing is None:
+                        self._chunk_store.store_chunk(hash_hex, data, verify=verify)
+                    elif existing.get("original_size") != len(data):
+                        raise RuntimeError(f"Chunk size mismatch for existing chunk {hash_hex[:8]}…")
+                    chunk_records.append({
+                        "hash": hash_hex,
+                        "key_fingerprint": key_fp,
+                        "size": len(data),
+                        "offset": chunk_offset,
+                    })
+                if total < actual_size:
+                    if on_progress:
+                        on_progress(actual_size - total)
+                    total = actual_size
+                try:
+                    actual_hash = str(sparse_hasher_obj.finish())
+                except Exception as e:
+                    raise RuntimeError(
+                        f"Source file changed during backup: {src.name} — {e}"
+                    ) from e
+                recipe_format = SPARSE_RECIPE_FORMAT
+            else:
+                hasher = xxhash.xxh64()
+                for hash_hex, data in iter_file_chunks(read_src_ext, AVG_CHUNK_BYTES):
+                    hasher.update(data)
+                    total += len(data)
+                    if on_progress:
+                        on_progress(len(data))
+                    existing = self._chunk_store.get_existing(hash_hex, key_fp)
+                    if existing is None:
+                        self._chunk_store.store_chunk(hash_hex, data, verify=verify)
+                    elif existing.get("original_size") != len(data):
+                        raise RuntimeError(f"Chunk size mismatch for existing chunk {hash_hex[:8]}…")
+                    chunk_records.append({
+                        "hash": hash_hex, "key_fingerprint": key_fp, "size": len(data)
+                    })
+                actual_hash = hasher.hexdigest()
+                recipe_format = RECIPE_FORMAT
         except PermissionError as e:
             raise RuntimeError(f"File locked or permission denied: {src.name} — {e}") from e
         except OSError as e:
             raise RuntimeError(f"OS error copying {src.name}: {e}") from e
 
-        actual_hash = hasher.hexdigest()
         if total != expected_size:
             raise RuntimeError(
                 f"Source file changed during backup: {src.name} "
@@ -693,12 +1110,15 @@ class LocalSyncer:
                 f"Source file changed during backup: {src.name} "
                 f"(expected={expected_hash[:8]}… got={actual_hash[:8]}…)"
             )
-        recipe = {
-            "format": RECIPE_FORMAT,
+        recipe: dict[str, Any] = {
+            "format": recipe_format,
             "file_hash": expected_hash or actual_hash,
             "size": total,
             "chunks": chunk_records,
         }
+        if sparse_ranges is not None:
+            recipe["hash_type"] = "sparse1"
+            recipe["ranges"] = [[offset, length] for offset, length in sparse_ranges]
         write_recipe(dest, recipe, secondary_dest)
         file_meta["storage_format"] = "chunked"
         file_meta["chunks"] = chunk_records
@@ -746,13 +1166,32 @@ class LocalSyncer:
         dest.parent.mkdir(parents=True, exist_ok=True)
 
         chunk = self._config.chunk_size_bytes
+        read_src_ext = _extended_path(read_src)
+        sparse_ranges = None
+        sparse_size = 0
+        if sparse_available():
+            try:
+                sparse_size = Path(read_src_ext).stat().st_size
+                sparse_ranges = sparse_layout_for_path(read_src_ext, sparse_size)
+            except OSError:
+                sparse_ranges = None
         try:
-            if self._crypto.enabled:
+            if sparse_ranges is not None:
+                _write_sparse_file_container(
+                    self._crypto,
+                    read_src_ext,
+                    dest_tmp,
+                    sparse_ranges,
+                    sparse_size,
+                    chunk,
+                    on_progress,
+                )
+            elif self._crypto.enabled:
                 self._crypto.encrypt_chunks(
-                    Path(_extended_path(read_src)), dest_tmp, chunk, on_progress
+                    Path(read_src_ext), dest_tmp, chunk, on_progress
                 )
             else:
-                with open(_extended_path(read_src), "rb") as fsrc, \
+                with open(read_src_ext, "rb") as fsrc, \
                      open(_extended_path(dest_tmp), "wb") as fdst:
                     while True:
                         buf = fsrc.read(chunk)
@@ -767,11 +1206,16 @@ class LocalSyncer:
         except OSError as e:
             dest_tmp.unlink(missing_ok=True)
             raise RuntimeError(f"OS error copying {src.name}: {e}")
+        except RuntimeError:
+            dest_tmp.unlink(missing_ok=True)
+            raise
 
         dest_tmp.replace(dest)
 
         if self._config.verify_checksums:
-            if self._crypto.enabled:
+            if sparse_ranges is not None:
+                dest_hash = _verify_sparse_container(self._crypto, dest)
+            elif self._crypto.enabled:
                 dest_hash = self._crypto.decrypt_and_hash(dest)
             else:
                 dest_hash = _hash_file(dest, chunk)
@@ -885,9 +1329,14 @@ class LocalSyncer:
                 tmp_dest = dest.with_name(dest.name + ".ghostrestore")
                 try:
                     recipe_hash = ""
+                    actual_hash = ""
                     if f.get("storage_format") == "chunked":
-                        recipe_hash = self._restore_chunked_file(
+                        recipe_hash, actual_hash = self._restore_chunked_file(
                             src, tmp_dest, rel_path, on_progress
+                        )
+                    elif _is_sparse_container(src):
+                        actual_hash = _restore_sparse_container(
+                            self._crypto, src, tmp_dest, str(rel_path), on_progress
                         )
                     elif self._crypto.enabled:
                         if on_progress:
@@ -913,7 +1362,7 @@ class LocalSyncer:
 
                     expected = (f.get("xxhash") or "").strip() or recipe_hash
                     if expected:
-                        actual = _hash_file(tmp_dest, chunk)
+                        actual = actual_hash or _hash_file(tmp_dest, chunk)
                         if actual != expected:
                             raise RuntimeError(
                                 f"Restored file does not match the recorded hash "
@@ -956,9 +1405,20 @@ class LocalSyncer:
         tmp_dest: Path,
         rel_path: Path,
         on_progress: Optional[Callable[[str, int], None]],
-    ) -> str:
+    ) -> tuple[str, str]:
         recipe = load_recipe(recipe_path)
         roots = self._chunk_roots(recipe_path)
+        if recipe_is_sparse(recipe):
+            actual_hash = _write_sparse_chunks(
+                recipe,
+                tmp_dest,
+                lambda entry: self._chunk_store.read_chunk(
+                    entry["hash"], entry["key_fingerprint"], roots
+                ),
+                str(rel_path),
+                on_progress,
+            )
+            return str(recipe.get("file_hash", "")), actual_hash
         total = 0
         with open(_extended_path(tmp_dest), "wb") as fdst:
             for entry in recipe["chunks"]:
@@ -973,7 +1433,7 @@ class LocalSyncer:
                     on_progress(str(rel_path), len(data))
         if total != recipe["size"]:
             raise RuntimeError("Restored size does not match backup recipe")
-        return str(recipe.get("file_hash", ""))
+        return str(recipe.get("file_hash", "")), ""
 
     # ── Verification ──────────────────────────────────────────────────────────
 
@@ -985,7 +1445,11 @@ class LocalSyncer:
         try:
             recipe = load_recipe(recipe_path)
             root = self._root_for_recipe(recipe_path)
-            hasher = xxhash.xxh64()
+            sparse = recipe_is_sparse(recipe)
+            if sparse:
+                hasher: Any = sparse_hasher(recipe["ranges"], recipe["size"])
+            else:
+                hasher = xxhash.xxh64()
             total = 0
             for entry in recipe["chunks"]:
                 try:
@@ -998,12 +1462,19 @@ class LocalSyncer:
                     return "failed", "Chunk size does not match backup recipe"
                 hasher.update(data)
                 total += len(data)
-            if total != recipe["size"]:
-                return "failed", "Chunk list does not match file size"
-            if expected_hash and hasher.hexdigest() != expected_hash:
+            if sparse:
+                expected_total = sum(length for _, length in recipe["ranges"])
+                if total != expected_total:
+                    return "failed", "Chunk list does not match sparse file size"
+                actual_hash = str(hasher.finish())
+            else:
+                if total != recipe["size"]:
+                    return "failed", "Chunk list does not match file size"
+                actual_hash = hasher.hexdigest()
+            if expected_hash and actual_hash != expected_hash:
                 return "failed", (
                     f"Hash mismatch — backup may be corrupted "
-                    f"(expected={expected_hash[:8]}… got={hasher.hexdigest()[:8]}…)"
+                    f"(expected={expected_hash[:8]}… got={actual_hash[:8]}…)"
                 )
             return "ok", None
         except (OSError, RuntimeError, ValueError) as exc:
@@ -1138,11 +1609,13 @@ class LocalSyncer:
         if not path.exists():
             return "missing", "Backup file missing from SSD"
         try:
-            if self._crypto.enabled:
+            if _is_sparse_container(path):
+                actual_hash = _verify_sparse_container(self._crypto, path)
+            elif self._crypto.enabled:
                 actual_hash = self._crypto.decrypt_and_hash(path)
             else:
                 actual_hash = _hash_file(path, chunk)
-        except (OSError, RuntimeError) as e:
+        except (OSError, RuntimeError, ValueError) as e:
             return "failed", f"Verification error: {e}"
         if actual_hash != expected_hash:
             return "failed", (

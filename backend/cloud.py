@@ -22,6 +22,7 @@ from chunk_store import (
     ChunkStore,
     chunk_rel_path,
     parse_recipe_bytes,
+    recipe_is_sparse,
     s3_client,
     storage_available,
 )
@@ -34,6 +35,9 @@ from syncer import (
     _CryptoHelper,
     _extended_path,
     _hash_file,
+    _is_sparse_container,
+    _restore_sparse_container,
+    _write_sparse_chunks,
     restore_rel_path,
 )
 from utils import fmt_bytes, fmt_duration
@@ -785,40 +789,59 @@ class CloudSyncer:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 key = cloud_file_key(f)
                 recipe_hash = ""
+                actual_hash = ""
                 if f.get("storage_format") == "chunked":
                     recipe = parse_recipe_bytes(backend.get_bytes(key))
-                    total = 0
-                    with open(_extended_path(tmp_dest), "wb") as fdst:
-                        for entry in recipe["chunks"]:
-                            chunk_key = cloud_chunk_key(entry["hash"], entry["key_fingerprint"])
-                            blob = backend.get_bytes(chunk_key)
-                            try:
-                                data = self._chunk_store.decode_chunk_blob(blob, entry["hash"])
-                            except Exception as exc:
-                                raise RuntimeError(
-                                    f"Could not decrypt or verify cloud chunk {entry['hash'][:8]}…: {exc}"
-                                ) from exc
-                            if len(data) != entry["size"]:
-                                raise RuntimeError("Chunk size does not match backup recipe")
-                            fdst.write(data)
-                            total += len(data)
-                            if on_progress:
-                                on_progress(str(rel_path), len(data))
-                    if total != recipe["size"]:
-                        raise RuntimeError("Restored size does not match backup recipe")
+
+                    def _fetch_chunk(entry: dict[str, Any]) -> bytes:
+                        chunk_key = cloud_chunk_key(entry["hash"], entry["key_fingerprint"])
+                        blob = backend.get_bytes(chunk_key)
+                        try:
+                            return bytes(self._chunk_store.decode_chunk_blob(blob, entry["hash"]))
+                        except Exception as exc:
+                            raise RuntimeError(
+                                f"Could not decrypt or verify cloud chunk {entry['hash'][:8]}…: {exc}"
+                            ) from exc
+
+                    if recipe_is_sparse(recipe):
+                        actual_hash = _write_sparse_chunks(
+                            recipe,
+                            tmp_dest,
+                            _fetch_chunk,
+                            str(rel_path),
+                            on_progress,
+                        )
+                    else:
+                        total = 0
+                        with open(_extended_path(tmp_dest), "wb") as fdst:
+                            for entry in recipe["chunks"]:
+                                data = _fetch_chunk(entry)
+                                if len(data) != entry["size"]:
+                                    raise RuntimeError("Chunk size does not match backup recipe")
+                                fdst.write(data)
+                                total += len(data)
+                                if on_progress:
+                                    on_progress(str(rel_path), len(data))
+                        if total != recipe["size"]:
+                            raise RuntimeError("Restored size does not match backup recipe")
                     recipe_hash = str(recipe.get("file_hash", ""))
                 else:
                     backend.get_to_file(key, cloud_tmp)
-                    if self._crypto.enabled:
-                        self._crypto.decrypt_to(cloud_tmp, tmp_dest)
+                    if _is_sparse_container(cloud_tmp):
+                        actual_hash = _restore_sparse_container(
+                            self._crypto, cloud_tmp, tmp_dest, str(rel_path), on_progress
+                        )
                     else:
-                        shutil.copyfile(cloud_tmp, tmp_dest)
-                    if on_progress:
-                        on_progress(str(rel_path), tmp_dest.stat().st_size)
+                        if self._crypto.enabled:
+                            self._crypto.decrypt_to(cloud_tmp, tmp_dest)
+                        else:
+                            shutil.copyfile(cloud_tmp, tmp_dest)
+                        if on_progress:
+                            on_progress(str(rel_path), tmp_dest.stat().st_size)
 
                 expected = (f.get("xxhash") or "").strip() or recipe_hash
                 if expected:
-                    actual = _hash_file(tmp_dest, hash_chunk)
+                    actual = actual_hash or _hash_file(tmp_dest, hash_chunk)
                     if actual != expected:
                         raise RuntimeError(
                             f"Restored file does not match the recorded hash "

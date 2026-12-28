@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 mod cloud;
 mod guard;
 mod offline;
+mod sparse;
 use cloud::S3Client;
 
 const GEAR_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -309,6 +310,9 @@ fn ghostbackup_storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<FileChunker>()?;
     m.add_class::<ChunkStream>()?;
     m.add_class::<S3Client>()?;
+    m.add_class::<sparse::SparseHasher>()?;
+    m.add_class::<sparse::SparseFileChunker>()?;
+    m.add_class::<sparse::SparseWriter>()?;
     m.add_function(wrap_pyfunction!(compress_zstd, m)?)?;
     m.add_function(wrap_pyfunction!(decompress_zstd, m)?)?;
     m.add_function(wrap_pyfunction!(guard::evaluate_guard, m)?)?;
@@ -316,6 +320,8 @@ fn ghostbackup_storage(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(guard::canary_check, m)?)?;
     m.add_function(wrap_pyfunction!(offline::sync_tree, m)?)?;
     m.add_function(wrap_pyfunction!(offline::eject_drive, m)?)?;
+    m.add_function(wrap_pyfunction!(sparse::sparse_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(sparse::sparse_hash_layout, m)?)?;
     m.add("__version__", "1")?;
     Ok(())
 }

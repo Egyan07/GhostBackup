@@ -1,6 +1,7 @@
 """Tests for S3-compatible cloud sync and direct cloud restore."""
 
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -337,6 +338,44 @@ class TestCloudSync:
 
 
 class TestCloudRestore:
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS sparse extent detection is Windows-only")
+    @pytest.mark.parametrize("dedup", [True, False])
+    def test_restore_sparse_files_directly_from_cloud(self, env_factory, s3, tmp_path, dedup):
+        from chunk_store import open_sparse_writer, sparse_available
+
+        assert sparse_available()
+        env = env_factory(dedup=dedup)
+        size = 4 * 1024 * 1024
+        blocks = [(0, b"start-data" * 100), (2 * 1024 * 1024, b"end-data" * 120)]
+        source_file = env.source / "sparse.bin"
+        writer = open_sparse_writer(str(source_file), size)
+        if not writer.sparse:
+            del writer
+            pytest.skip("The test disk cannot create sparse files")
+        for offset, data in blocks:
+            writer.write(offset, data)
+        writer.finish()
+        del writer
+
+        run_id, changed, _paths = _backup(env)
+        assert changed[0]["xxhash"].startswith("sparse1:")
+        CloudSyncer(env.cfg, env.manifest, env.syncer).sync()
+
+        cloud = CloudSyncer(env.cfg, env.manifest, env.syncer)
+        files = cloud.get_files(run_id)
+        dest = tmp_path / "restore_sparse"
+        result = cloud.restore_files(files, str(dest))
+        assert result["restored"] == 1
+        assert result["failed"] == 0
+        restored = dest / "sparse.bin"
+        assert restored.stat().st_size == size
+        with open(restored, "rb") as handle:
+            handle.seek(size // 4)
+            assert handle.read(16) == b"\x00" * 16
+            for offset, data in blocks:
+                handle.seek(offset)
+                assert handle.read(len(data)) == data
+
     def test_restore_chunked_files_directly_from_cloud(self, env_factory, s3, tmp_path):
         env = env_factory(dedup=True)
         _write_source(env, "client.txt", b"client data " * 1200)
