@@ -206,6 +206,33 @@ def test_mfa_enrollment_recovery_and_login(store):
     assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "ok"
 
 
+def test_oidc_users_and_one_time_codes(store):
+    user = store.create_oidc_user(
+        "https://idp.example", "sub-1", "alice@example.com", "Alice"
+    )
+    assert user["oidc"] is True and user["role"] == "viewer"
+    assert store.get_user_by_oidc("https://idp.example", "sub-1")["id"] == user["id"]
+    assert store.get_user_by_oidc("https://idp.example", "missing") is None
+    assert store.authenticate("alice@example.com", "CorrectHorseBatteryStaple!")["reason"] == "invalid"
+    with pytest.raises(ValueError):
+        store.start_mfa_setup(user["id"])
+    with pytest.raises(ValueError):
+        store.create_oidc_user("https://idp.example", "sub-2", "alice@example.com", "Alice 2")
+
+    state_hash = "a" * 64
+    store.create_oidc_state(
+        state_hash, {"nonce": "n", "verifier": "v", "redirect_uri": "https://x/cb"}
+    )
+    state = store.consume_oidc_state(state_hash)
+    assert state and state["nonce"] == "n" and state["verifier"] == "v"
+    assert store.consume_oidc_state(state_hash) is None
+
+    code_hash = "b" * 64
+    store.create_oidc_login(code_hash, user["id"])
+    assert store.consume_oidc_login(code_hash) == user["id"]
+    assert store.consume_oidc_login(code_hash) is None
+
+
 def test_authentication_lockout_disabled_and_sessions(store):
     admin = _admin(store)
     user = store.create_user("viewer", "Viewer", "CorrectHorseBatteryStaple!", "viewer")

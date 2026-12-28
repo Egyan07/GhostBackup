@@ -348,8 +348,22 @@ function LoginScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [mfaRequired, setMfaRequired] = useState(false);
+  const [sso, setSso] = useState<{ enabled: boolean; display_name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .sso()
+      .then((data) => {
+        if (active) setSso(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -416,6 +430,14 @@ function LoginScreen({ onDone }: { onDone: (session: ActiveSession) => void }) {
             {busy ? "Signing in..." : mfaRequired ? "Verify and sign in" : "Sign in"}
           </button>
         </form>
+        {sso?.enabled ? (
+          <div className="gb-stack">
+            <p className="gb-muted gb-small">or</p>
+            <a className="gb-btn gb-btn-full" href="/api/auth/oidc/start">
+              Sign in with {sso.display_name}
+            </a>
+          </div>
+        ) : null}
       </section>
     </main>
   );
@@ -1166,7 +1188,7 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
                         {user.disabled ? "Disabled" : "Active"}
                       </span>
                     </td>
-                    <td>{user.mfa_enabled ? "Enabled" : "Not set"}</td>
+                    <td>{user.oidc ? "SSO" : user.mfa_enabled ? "Enabled" : "Not set"}</td>
                     <td>{formatDate(user.last_login_at)}</td>
                     <td>
                       <div className="gb-actions">
@@ -1177,14 +1199,16 @@ function UsersPage({ onError }: { onError: (err: unknown) => void }) {
                         >
                           {user.disabled ? "Enable" : "Disable"}
                         </button>
-                        <button
-                          className="gb-btn gb-btn-ghost"
-                          type="button"
-                          onClick={() => resetPassword(user)}
-                        >
-                          Reset password
-                        </button>
-                        {user.mfa_enabled ? (
+                        {!user.oidc ? (
+                          <button
+                            className="gb-btn gb-btn-ghost"
+                            type="button"
+                            onClick={() => resetPassword(user)}
+                          >
+                            Reset password
+                          </button>
+                        ) : null}
+                        {!user.oidc && user.mfa_enabled ? (
                           <button
                             className="gb-btn gb-btn-ghost"
                             type="button"
@@ -1219,7 +1243,12 @@ function SecurityPage({
         <div className="gb-card-head">
           <h2>Multi-factor authentication</h2>
         </div>
-        {session.user.mfa_enabled ? (
+        {session.user.oidc ? (
+          <p className="gb-muted">
+            This account signs in through SSO. Manage multi-factor authentication with your identity
+            provider.
+          </p>
+        ) : session.user.mfa_enabled ? (
           <p className="gb-muted">
             Authenticator MFA is enabled for this account. Keep your recovery codes somewhere safe.
             An admin can reset MFA if you lose both your authenticator app and recovery codes.
@@ -1820,6 +1849,33 @@ export default function ConsoleApp() {
     let active = true;
     const boot = async () => {
       try {
+        const hash = window.location.hash.replace(/^#/, "");
+        let oidcCode = "";
+        if (hash) {
+          const fragment = new URLSearchParams(hash);
+          const oidcError = fragment.get("oidc_error");
+          const codeFromProvider = fragment.get("oidc_code");
+          if (oidcError || codeFromProvider) {
+            window.history.replaceState(
+              null,
+              "",
+              window.location.pathname + window.location.search
+            );
+          }
+          if (oidcError) setBootError(oidcError);
+          if (codeFromProvider) oidcCode = codeFromProvider;
+        }
+        if (oidcCode) {
+          try {
+            const result = await api.oidcExchange(oidcCode);
+            if (!active) return;
+            api.setToken(result.token);
+            setSession({ user: result.user, permissions: result.permissions });
+            return;
+          } catch (err) {
+            if (active) setBootError(errorText(err));
+          }
+        }
         const status = await api.setupStatus();
         if (!active) return;
         if (status.needs_setup) {
@@ -1899,7 +1955,7 @@ export default function ConsoleApp() {
     );
   }
 
-  if (session.user.role === "admin" && !session.user.mfa_enabled) {
+  if (session.user.role === "admin" && !session.user.mfa_enabled && !session.user.oidc) {
     return <MfaRequiredScreen onDone={markMfaEnabled} />;
   }
 

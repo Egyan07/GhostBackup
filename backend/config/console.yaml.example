@@ -31,3 +31,17 @@ trust_proxy: false
 
 # Built console UI directory. Leave blank to use the repository console-dist.
 dist_dir: ""
+
+# Optional OpenID Connect SSO (Google, Microsoft Entra, Keycloak, Authentik).
+# Leave oidc_issuer blank to disable SSO. Local admin login stays available as
+# break-glass. SSO creates Viewer accounts only for approved email domains.
+oidc_issuer: ""
+oidc_client_id: ""
+oidc_client_secret: ""
+# Comma-separated email domains, for example: example.com, subsidiary.example
+oidc_allowed_domains: ""
+# Login button text, for example: Google or Microsoft.
+oidc_display_name: "SSO"
+# Optional exact callback URL. Register https://console.example.com/api/auth/oidc/callback
+# at your identity provider. Leave blank to derive it from the request host.
+oidc_redirect_uri: ""

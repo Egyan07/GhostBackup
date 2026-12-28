@@ -358,7 +358,7 @@ jobs:
           mypy api.py syncer.py config.py manifest.py errors.py cli.py \
             chunk_store.py cloud.py ransomware.py images.py recovery_media.py \
             snapshots.py auth.py console_models.py console_store.py console_mail.py \
-            console_agent.py console_api.py \
+            console_agent.py console_oidc.py console_api.py \
             --config-file mypy.ini
 
       - name: Install Node dependencies

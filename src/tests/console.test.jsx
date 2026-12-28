@@ -9,6 +9,8 @@ const apiMocks = vi.hoisted(() => ({
   login: vi.fn(),
   logout: vi.fn(),
   me: vi.fn(),
+  sso: vi.fn(),
+  oidcExchange: vi.fn(),
   mfaSetup: vi.fn(),
   mfaVerify: vi.fn(),
   overview: vi.fn(),
@@ -136,6 +138,7 @@ function session(role, permissions, mfaEnabled = true) {
       role,
       disabled: false,
       mfa_enabled: mfaEnabled,
+      oidc: false,
       created_at: "2026-12-20T09:00:00+00:00",
       last_login_at: "2026-12-22T09:00:00+00:00",
     },
@@ -187,6 +190,7 @@ beforeEach(() => {
     alerts: OVERVIEW.alerts,
   });
   apiMocks.users.mockResolvedValue([]);
+  apiMocks.sso.mockResolvedValue({ enabled: false, display_name: "SSO" });
   apiMocks.mfaSetup.mockResolvedValue({
     secret: "JBSWY3DPEHPK3PXP",
     otpauth_uri: "otpauth://totp/GhostBackup:admin?secret=JBSWY3DPEHPK3PXP",
@@ -262,6 +266,23 @@ describe("console first-run setup and login", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("heading", { name: "Overview" });
     expect(apiMocks.login).toHaveBeenLastCalledWith("ops", "wrong password");
+  });
+
+  it("shows an OIDC sign-in button when SSO is enabled", async () => {
+    apiMocks.setupStatus.mockResolvedValue({ needs_setup: false });
+    apiMocks.sso.mockResolvedValue({ enabled: true, display_name: "Google" });
+    render(<ConsoleApp />);
+    await screen.findByRole("heading", { name: "Sign in to the console" });
+    const link = await screen.findByRole("link", { name: "Sign in with Google" });
+    expect(link.getAttribute("href")).toBe("/api/auth/oidc/start");
+  });
+
+  it("shows an SSO error from the redirect", async () => {
+    apiMocks.setupStatus.mockResolvedValue({ needs_setup: false });
+    window.location.hash = "#oidc_error=This%20email%20domain%20is%20not%20allowed";
+    render(<ConsoleApp />);
+    await screen.findByText("This email domain is not allowed");
+    window.location.hash = "";
   });
 
   it("asks for an authenticator code before signing in", async () => {

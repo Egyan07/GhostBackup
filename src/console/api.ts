@@ -5,6 +5,7 @@ export interface ConsoleUser {
   role: "admin" | "operator" | "viewer";
   disabled: boolean;
   mfa_enabled: boolean;
+  oidc: boolean;
   created_at: string | null;
   last_login_at: string | null;
 }
@@ -228,6 +229,8 @@ const api = {
     ),
   logout: () => request<{ message: string }>("POST", "/auth/logout"),
   me: () => request<{ user: ConsoleUser; permissions: Permissions }>("GET", "/auth/me"),
+  sso: () => request<{ enabled: boolean; display_name: string }>("GET", "/auth/sso"),
+  oidcExchange: (code: string) => request<Session>("POST", "/auth/oidc/exchange", { code }),
   mfaSetup: () => request<MfaSetup>("POST", "/auth/mfa/setup"),
   mfaVerify: (code: string) =>
     request<{ mfa_enabled: boolean; recovery_codes: string[] }>("POST", "/auth/mfa/verify", {

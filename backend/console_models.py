@@ -25,6 +25,9 @@ def utcnow() -> datetime:
 
 class ConsoleUser(Base):
     __tablename__ = "console_users"
+    __table_args__ = (
+        UniqueConstraint("oidc_issuer", "oidc_subject", name="uq_console_users_oidc"),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(80), nullable=False)
@@ -38,6 +41,8 @@ class ConsoleUser(Base):
     totp_secret = Column(Text, nullable=True)
     totp_enabled = Column(Boolean, nullable=False, default=False)
     totp_recovery_codes = Column(Text, nullable=True)
+    oidc_issuer = Column(Text, nullable=True)
+    oidc_subject = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=utcnow)
     last_login_at = Column(DateTime, nullable=True)
 

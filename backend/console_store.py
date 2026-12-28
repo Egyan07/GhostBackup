@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import re
+import secrets
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -104,6 +106,7 @@ def _user_dict(user: ConsoleUser) -> dict:
         "role": user.role,
         "disabled": bool(user.disabled),
         "mfa_enabled": bool(user.totp_enabled),
+        "oidc": bool(user.oidc_subject),
         "created_at": _dt_iso(user.created_at),
         "last_login_at": _dt_iso(user.last_login_at),
     }
@@ -362,6 +365,115 @@ class ConsoleStore:
             )
             session.commit()
 
+    def get_user_by_oidc(self, issuer: str, subject: str) -> Optional[dict]:
+        with self._SessionLocal() as session:
+            user = session.scalar(
+                select(ConsoleUser).where(
+                    ConsoleUser.oidc_issuer == str(issuer or ""),
+                    ConsoleUser.oidc_subject == str(subject or ""),
+                )
+            )
+        return _user_dict(user) if user else None
+
+    def create_oidc_user(
+        self,
+        issuer: str,
+        subject: str,
+        username: str,
+        display_name: str,
+        role: str = "viewer",
+    ) -> dict:
+        username = str(username or "").strip()
+        if not USERNAME_RE.fullmatch(username):
+            raise ValueError(
+                "Username must be 1-80 characters using letters, numbers, . _ @ or -."
+            )
+        validate_role(role)
+        issuer = str(issuer or "").strip()
+        subject = str(subject or "").strip()
+        if not issuer or not subject:
+            raise ValueError("OIDC identity is missing.")
+        with self._SessionLocal() as session:
+            user = ConsoleUser(
+                username=username,
+                username_key=_username_key(username),
+                display_name=(str(display_name or username).strip() or username)[:120],
+                password_hash=hash_password(secrets.token_urlsafe(32)),
+                role=role,
+                disabled=False,
+                oidc_issuer=issuer,
+                oidc_subject=subject,
+                created_at=utcnow(),
+            )
+            session.add(user)
+            try:
+                session.commit()
+            except IntegrityError as exc:
+                session.rollback()
+                raise ValueError("An account already exists for this identity or username.") from exc
+            session.refresh(user)
+            return _user_dict(user)
+
+    def consume_oidc_state(self, state_hash: str) -> Optional[dict]:
+        with self._SessionLocal() as session:
+            row = session.get(ConsoleSetting, f"oidc_state:{state_hash}")
+            if row is None:
+                return None
+            session.delete(row)
+            session.commit()
+            try:
+                data = json.loads(row.value)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(data, dict) or float(data.get("expires_at", 0)) < time.time():
+            return None
+        return data
+
+    def create_oidc_state(self, state_hash: str, data: dict) -> None:
+        now = time.time()
+        payload = {**data, "expires_at": now + 600}
+        with self._SessionLocal() as session:
+            rows = session.scalars(
+                select(ConsoleSetting).where(ConsoleSetting.key.like("oidc_state:%"))
+            ).all()
+            for row in rows:
+                try:
+                    stored = json.loads(row.value)
+                except (TypeError, ValueError):
+                    stored = {}
+                if not isinstance(stored, dict) or float(stored.get("expires_at", 0)) < now:
+                    session.delete(row)
+            session.merge(
+                ConsoleSetting(key=f"oidc_state:{state_hash}", value=json.dumps(payload))
+            )
+            session.commit()
+
+    def create_oidc_login(self, code_hash: str, user_id: int) -> None:
+        payload = {"user_id": int(user_id), "expires_at": time.time() + 120}
+        with self._SessionLocal() as session:
+            session.merge(
+                ConsoleSetting(key=f"oidc_login:{code_hash}", value=json.dumps(payload))
+            )
+            session.commit()
+
+    def consume_oidc_login(self, code_hash: str) -> Optional[int]:
+        with self._SessionLocal() as session:
+            row = session.get(ConsoleSetting, f"oidc_login:{code_hash}")
+            if row is None:
+                return None
+            session.delete(row)
+            session.commit()
+            try:
+                data = json.loads(row.value)
+            except (TypeError, ValueError):
+                return None
+        if not isinstance(data, dict) or float(data.get("expires_at", 0)) < time.time():
+            return None
+        try:
+            return int(data.get("user_id"))
+        except (TypeError, ValueError):
+            return None
+
     def _verify_mfa_code(self, user: ConsoleUser, code: str) -> bool:
         secret = self._decrypt_text(user.totp_secret)
         if secret and verify_totp(secret, code):
@@ -390,7 +502,7 @@ class ConsoleStore:
             user = session.scalar(
                 select(ConsoleUser).where(ConsoleUser.username_key == _username_key(username))
             )
-            if user is None:
+            if user is None or user.oidc_subject:
                 return {"user": None, "reason": "invalid"}
             if user.disabled:
                 return {"user": None, "reason": "disabled"}
@@ -425,6 +537,8 @@ class ConsoleStore:
             user = session.get(ConsoleUser, int(user_id))
             if user is None:
                 return None
+            if user.oidc_subject:
+                raise ValueError("This account uses SSO. Manage MFA at your identity provider.")
             if user.totp_enabled:
                 raise ValueError("MFA is already enabled.")
             secret = generate_totp_secret()
@@ -439,6 +553,8 @@ class ConsoleStore:
             user = session.get(ConsoleUser, int(user_id))
             if user is None:
                 return None
+            if user.oidc_subject:
+                raise ValueError("This account uses SSO. Manage MFA at your identity provider.")
             if user.totp_enabled:
                 raise ValueError("MFA is already enabled.")
             secret = self._decrypt_text(user.totp_secret)

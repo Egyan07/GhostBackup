@@ -16,10 +16,11 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, cast
+from urllib.parse import quote, urlparse
 
 import yaml  # type: ignore[import-untyped]
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from slowapi import Limiter
@@ -37,6 +38,7 @@ from auth import (
     validate_password,
     validate_role,
 )
+import console_oidc
 from console_mail import process_email_outbox, send_smtp
 from console_store import ConsoleStore
 from console_models import utcnow
@@ -91,6 +93,20 @@ def load_console_config() -> dict:
         "secret_key": pick("GHOSTBACKUP_CONSOLE_SECRET_KEY", "secret_key"),
         "dist_dir": pick("GHOSTBACKUP_CONSOLE_DIST", "dist_dir"),
         "trust_proxy": pick_bool("GHOSTBACKUP_CONSOLE_TRUST_PROXY", "trust_proxy"),
+        "oidc_issuer": pick("GHOSTBACKUP_CONSOLE_OIDC_ISSUER", "oidc_issuer"),
+        "oidc_client_id": pick("GHOSTBACKUP_CONSOLE_OIDC_CLIENT_ID", "oidc_client_id"),
+        "oidc_client_secret": pick(
+            "GHOSTBACKUP_CONSOLE_OIDC_CLIENT_SECRET", "oidc_client_secret"
+        ),
+        "oidc_allowed_domains": pick(
+            "GHOSTBACKUP_CONSOLE_OIDC_ALLOWED_DOMAINS", "oidc_allowed_domains"
+        ),
+        "oidc_display_name": pick(
+            "GHOSTBACKUP_CONSOLE_OIDC_DISPLAY_NAME", "oidc_display_name", "SSO"
+        ),
+        "oidc_redirect_uri": pick(
+            "GHOSTBACKUP_CONSOLE_OIDC_REDIRECT_URI", "oidc_redirect_uri"
+        ),
     }
 
 
@@ -204,6 +220,10 @@ class MfaVerifyRequest(BaseModel):
     code: str = ""
 
 
+class OidcExchangeRequest(BaseModel):
+    code: str = ""
+
+
 class UserCreateRequest(BaseModel):
     username: str
     display_name: str = ""
@@ -295,11 +315,13 @@ def create_app(
     start_worker: bool = True,
     secret_key: Optional[bytes] = None,
     trust_proxy: Optional[bool] = None,
+    oidc_settings: Optional[dict] = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings: dict = {}
         resolved_trust_proxy = trust_proxy
+        resolved_oidc = oidc_settings
         active_store = store
         if active_store is None:
             settings = load_console_config()
@@ -314,7 +336,22 @@ def create_app(
             if not settings:
                 settings = load_console_config()
             resolved_trust_proxy = bool(settings.get("trust_proxy", False))
+        if resolved_oidc is None:
+            if not settings:
+                settings = load_console_config()
+            resolved_oidc = {
+                key: settings.get(key, "")
+                for key in (
+                    "oidc_issuer",
+                    "oidc_client_id",
+                    "oidc_client_secret",
+                    "oidc_allowed_domains",
+                    "oidc_display_name",
+                    "oidc_redirect_uri",
+                )
+            }
         app.state.trust_proxy = resolved_trust_proxy
+        app.state.oidc = resolved_oidc
         app.state.store = active_store
         app.state.setup_token = _resolve_setup_token(setup_token, active_store)
         stop_event = asyncio.Event()
@@ -396,7 +433,11 @@ def create_app(
         user = db.get_session_user(hash_token(token))
         if user is None:
             raise HTTPException(401, "Session expired or not valid.")
-        if user.get("role") == "admin" and not user.get("mfa_enabled"):
+        if (
+            user.get("role") == "admin"
+            and not user.get("mfa_enabled")
+            and not user.get("oidc")
+        ):
             allowed = {
                 "/api/auth/me",
                 "/api/auth/logout",
@@ -442,6 +483,77 @@ def create_app(
             "dismiss_alerts": role_at_least(user["role"], "operator"),
             "remove_agents": role_at_least(user["role"], "admin"),
         }
+
+    def _oidc_settings(request: Request) -> dict:
+        raw = getattr(request.app.state, "oidc", {}) or {}
+
+        def value(key: str) -> str:
+            return str(raw.get(key, "") or "").strip()
+
+        domains = tuple(
+            dict.fromkeys(
+                part.lower().lstrip("@")
+                for part in re.split(r"[,\s]+", value("oidc_allowed_domains"))
+                if part.strip()
+            )
+        )
+        issuer = value("oidc_issuer")
+        client_id = value("oidc_client_id")
+        client_secret = value("oidc_client_secret")
+        return {
+            "issuer": issuer,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "allowed_domains": domains,
+            "display_name": value("oidc_display_name") or "SSO",
+            "redirect_uri": value("oidc_redirect_uri"),
+            "enabled": bool(issuer and client_id and client_secret and domains),
+        }
+
+    def _public_origin(request: Request) -> str:
+        cfg = _oidc_settings(request)
+        if cfg["redirect_uri"]:
+            parsed = urlparse(cfg["redirect_uri"])
+            if parsed.scheme and parsed.netloc:
+                return f"{parsed.scheme}://{parsed.netloc}"
+        proto = request.url.scheme
+        host = request.headers.get("host") or request.url.netloc
+        if getattr(request.app.state, "trust_proxy", False):
+            forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+            forwarded_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+            if forwarded_proto:
+                proto = forwarded_proto
+            if forwarded_host:
+                host = forwarded_host
+        return f"{proto}://{host}".rstrip("/")
+
+    def _callback_url(request: Request) -> str:
+        cfg = _oidc_settings(request)
+        if cfg["redirect_uri"]:
+            return str(cfg["redirect_uri"])
+        return _public_origin(request) + "/api/auth/oidc/callback"
+
+    def _frontend_fragment_url(request: Request, fragment: str) -> str:
+        return f"{_public_origin(request)}/#{fragment}"
+
+    def _oidc_fail(
+        request: Request,
+        db: ConsoleStore,
+        message: str,
+        detail: str,
+        target: str = "oidc",
+    ) -> RedirectResponse:
+        db.add_audit(
+            None,
+            "login.failed",
+            target=target[:80],
+            detail=detail,
+            ip_address=client_ip(request),
+        )
+        return RedirectResponse(
+            _frontend_fragment_url(request, f"oidc_error={quote(message, safe='')}"),
+            status_code=302,
+        )
 
     # ── Public ────────────────────────────────────────────────────────────────
 
@@ -527,6 +639,163 @@ def create_app(
     @app.get("/api/auth/me")
     async def me(user: dict = Depends(current_user)) -> dict:
         return {"user": user, "permissions": permissions(user)}
+
+    @app.get("/api/auth/sso")
+    async def sso_status(request: Request) -> dict:
+        cfg = _oidc_settings(request)
+        return {"enabled": cfg["enabled"], "display_name": cfg["display_name"]}
+
+    @app.get("/api/auth/oidc/start")
+    @_limiter.limit("20/minute")
+    async def oidc_start(
+        request: Request,
+        db: ConsoleStore = Depends(get_store),
+    ) -> RedirectResponse:
+        cfg = _oidc_settings(request)
+        if not cfg["enabled"]:
+            raise HTTPException(404, "SSO is not configured.")
+        if db.count_users() == 0:
+            raise HTTPException(409, "Complete console setup before using SSO.")
+        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(32)
+        verifier, challenge = console_oidc.make_pkce()
+        redirect_uri = _callback_url(request)
+        db.create_oidc_state(
+            hash_token(state),
+            {"nonce": nonce, "verifier": verifier, "redirect_uri": redirect_uri},
+        )
+        try:
+            url = console_oidc.authorization_url(cfg, state, nonce, challenge, redirect_uri)
+        except console_oidc.OidcError as exc:
+            logger.warning("OIDC start failed: %s", exc)
+            raise HTTPException(
+                502, "Could not start SSO sign-in. Check the identity provider settings."
+            ) from exc
+        return RedirectResponse(url, status_code=302)
+
+    @app.get("/api/auth/oidc/callback", name="oidc_callback")
+    async def oidc_callback(
+        request: Request,
+        code: str = "",
+        state: str = "",
+        error: str = "",
+        db: ConsoleStore = Depends(get_store),
+    ) -> RedirectResponse:
+        cfg = _oidc_settings(request)
+        if not cfg["enabled"]:
+            raise HTTPException(404, "SSO is not configured.")
+        if db.count_users() == 0:
+            return _oidc_fail(request, db, "Complete console setup first.", "oidc_setup")
+        if error:
+            message = "Sign-in was cancelled." if error == "access_denied" else "Identity provider sign-in failed."
+            return _oidc_fail(request, db, message, "oidc_provider_error")
+        if not code.strip() or not state.strip():
+            return _oidc_fail(request, db, "Sign-in response is incomplete.", "oidc_incomplete")
+        state_data = db.consume_oidc_state(hash_token(state.strip()))
+        if not state_data:
+            return _oidc_fail(request, db, "Sign-in session expired. Try again.", "oidc_state")
+        try:
+            id_token, issuer, jwks_uri = console_oidc.exchange_code(
+                cfg,
+                code.strip(),
+                str(state_data.get("verifier", "")),
+                str(state_data.get("redirect_uri", "")),
+            )
+            claims = console_oidc.verify_id_token(
+                cfg,
+                id_token,
+                str(state_data.get("nonce", "")),
+                issuer,
+                jwks_uri,
+            )
+        except console_oidc.OidcError as exc:
+            logger.warning("OIDC callback failed: %s", exc)
+            return _oidc_fail(
+                request,
+                db,
+                "Could not verify sign-in with the identity provider.",
+                "oidc_token",
+            )
+        email = str(claims.get("email") or claims.get("preferred_username") or "").strip().lower()
+        if not email or "@" not in email or len(email) > 80:
+            return _oidc_fail(request, db, "The identity provider did not return an email address.", "oidc_email")
+        if claims.get("email_verified") is False:
+            return _oidc_fail(request, db, "The identity provider email is not verified.", "oidc_email_unverified", email)
+        domain = email.rsplit("@", 1)[1]
+        if domain not in cfg["allowed_domains"]:
+            return _oidc_fail(request, db, "This email domain is not allowed to sign in.", "oidc_domain", email)
+        subject = str(claims.get("sub") or "").strip()
+        if not subject:
+            return _oidc_fail(request, db, "The identity provider did not return a subject.", "oidc_subject", email)
+        user = db.get_user_by_oidc(issuer, subject)
+        if user is None:
+            if db.get_user_by_username(email) is not None:
+                return _oidc_fail(
+                    request,
+                    db,
+                    "An account with this email already exists. Sign in with your password.",
+                    "oidc_account_exists",
+                    email,
+                )
+            try:
+                user = db.create_oidc_user(
+                    issuer,
+                    subject,
+                    email,
+                    str(claims.get("name") or email)[:120],
+                    "viewer",
+                )
+            except ValueError:
+                logger.warning("OIDC account creation failed for %s", email)
+                return _oidc_fail(
+                    request,
+                    db,
+                    "Could not create the console account. Contact an admin.",
+                    "oidc_provision",
+                    email,
+                )
+            db.add_audit(
+                user,
+                "oidc.provision",
+                target=user["username"],
+                detail={"issuer": issuer, "role": user["role"]},
+                ip_address=client_ip(request),
+            )
+        if user.get("disabled"):
+            return _oidc_fail(request, db, "This account is disabled.", "oidc_disabled", email)
+        login_code = new_token("gbo_")
+        db.create_oidc_login(hash_token(login_code), int(user["id"]))
+        return RedirectResponse(
+            _frontend_fragment_url(request, f"oidc_code={quote(login_code, safe='')}"),
+            status_code=302,
+        )
+
+    @app.post("/api/auth/oidc/exchange")
+    @_limiter.limit("20/minute")
+    async def oidc_exchange(
+        request: Request,
+        req: OidcExchangeRequest,
+        db: ConsoleStore = Depends(get_store),
+    ) -> dict:
+        cfg = _oidc_settings(request)
+        if not cfg["enabled"]:
+            raise HTTPException(404, "SSO is not configured.")
+        code = req.code.strip()
+        user_id = db.consume_oidc_login(hash_token(code)) if code else None
+        if user_id is None:
+            raise HTTPException(400, "Sign-in code is invalid or expired.")
+        user = db.get_user(user_id)
+        if user is None or user.get("disabled") or not user.get("oidc"):
+            raise HTTPException(401, "This account cannot sign in.")
+        token = new_token("gbc_")
+        expires = db.create_session(user["id"], hash_token(token))
+        db.add_audit(user, "oidc.login", target=user["username"], ip_address=client_ip(request))
+        return {
+            "token": token,
+            "expires_at": expires,
+            "user": user,
+            "permissions": permissions(user),
+        }
 
     @app.post("/api/auth/mfa/setup")
     @_limiter.limit("10/minute")

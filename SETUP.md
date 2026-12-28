@@ -229,6 +229,15 @@ Caddy is the only public listener and adds HTTPS. Keep `GHOSTBACKUP_CONSOLE_TRUS
 2. In an elevated PowerShell, run `scripts/install-console-service.ps1`. Use `scripts/uninstall-console-service.ps1` to remove it.
 3. Build the console UI with `npm run build:console` if `console-dist` is missing.
 
+### Optional: sign in with Google or Microsoft (OIDC SSO)
+
+1. Create an OIDC web application at your identity provider. Use these values:
+   - Callback URL: `https://<your-domain>/api/auth/oidc/callback`
+   - Scopes: `openid email profile`
+2. Set `oidc_issuer`, `oidc_client_id`, `oidc_client_secret`, `oidc_allowed_domains` and `oidc_display_name` in `console.yaml`, or set the matching `GHOSTBACKUP_CONSOLE_OIDC_*` variables in `console.env`. For Docker Compose, add the variables to `console.env` and restart the console.
+3. Restart the console. The sign-in page shows **Sign in with <display name>**.
+4. Approved email domains auto-create Viewer accounts. Promote them in **Users** if needed. SSO accounts sign in through the provider, not with a local password or console TOTP. Local admin login stays available as break-glass.
+
 ### Connect a backup PC
 
 1. Sign in to the console as an admin, open **Enrollment codes**, and create a code.

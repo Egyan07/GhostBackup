@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
@@ -44,6 +45,23 @@ def app(store, tmp_path):
 def client(app):
     with TestClient(app) as c:
         yield c
+
+
+def _oidc_app(store, tmp_path):
+    return console_api.create_app(
+        store=store,
+        setup_token=SETUP_TOKEN,
+        start_worker=False,
+        dist_dir=tmp_path / "missing-dist",
+        oidc_settings={
+            "oidc_issuer": "https://idp.example",
+            "oidc_client_id": "console-client",
+            "oidc_client_secret": "console-secret",
+            "oidc_allowed_domains": "example.com, partner.example",
+            "oidc_display_name": "Google",
+            "oidc_redirect_uri": "",
+        },
+    )
 
 
 def _setup(client):
@@ -287,6 +305,166 @@ def test_admin_can_reset_user_mfa(client):
     audit = client.get("/api/console/audit", headers=admin_headers).json()
     actions = {row["action"] for row in audit}
     assert {"mfa.setup", "mfa.enable", "user.reset_mfa"} <= actions
+
+
+def test_sso_disabled_by_default(client):
+    assert client.get("/api/auth/sso").json() == {"enabled": False, "display_name": "SSO"}
+    assert client.get("/api/auth/oidc/start", follow_redirects=False).status_code == 404
+
+
+def test_oidc_sso_provisions_viewer_and_exchange(store, tmp_path, monkeypatch):
+    old_enabled = console_api._limiter.enabled
+    console_api._limiter.enabled = False
+    console_api._limiter.reset()
+    app = _oidc_app(store, tmp_path)
+    try:
+        with TestClient(app) as c:
+            assert c.get("/api/auth/sso").json() == {
+                "enabled": True,
+                "display_name": "Google",
+            }
+            assert (
+                c.get("/api/auth/oidc/start", follow_redirects=False).status_code == 409
+            )
+            _, admin_headers = _setup(c)
+            captured = {}
+
+            def fake_auth_url(cfg, state, nonce, challenge, redirect_uri):
+                captured.update(
+                    state=state,
+                    nonce=nonce,
+                    challenge=challenge,
+                    redirect_uri=redirect_uri,
+                )
+                return f"https://idp.example/authorize?state={state}"
+
+            monkeypatch.setattr(
+                console_api.console_oidc, "authorization_url", fake_auth_url
+            )
+            start = c.get("/api/auth/oidc/start", follow_redirects=False)
+            assert start.status_code == 302
+            state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+            assert state == captured["state"]
+            assert captured["challenge"]
+            assert captured["redirect_uri"] == "http://testserver/api/auth/oidc/callback"
+
+            def fake_exchange(cfg, code, verifier, redirect_uri):
+                assert code == "provider-code"
+                assert verifier
+                assert redirect_uri == captured["redirect_uri"]
+                return (
+                    "id-token",
+                    "https://idp.example",
+                    "https://idp.example/jwks",
+                )
+
+            def fake_verify(cfg, token, nonce, issuer, jwks_uri):
+                assert nonce == captured["nonce"]
+                return {
+                    "sub": "sub-alice",
+                    "email": "alice@example.com",
+                    "email_verified": True,
+                    "name": "Alice Example",
+                }
+
+            monkeypatch.setattr(console_api.console_oidc, "exchange_code", fake_exchange)
+            monkeypatch.setattr(console_api.console_oidc, "verify_id_token", fake_verify)
+            callback = c.get(
+                f"/api/auth/oidc/callback?code=provider-code&state={state}",
+                follow_redirects=False,
+            )
+            assert callback.status_code == 302
+            fragment = parse_qs(urlparse(callback.headers["location"]).fragment)
+            login_code = fragment["oidc_code"][0]
+            assert login_code.startswith("gbo_")
+
+            exchanged = c.post("/api/auth/oidc/exchange", json={"code": login_code})
+            assert exchanged.status_code == 200, exchanged.text
+            session = exchanged.json()
+            assert session["user"]["username"] == "alice@example.com"
+            assert session["user"]["role"] == "viewer"
+            assert session["user"]["oidc"] is True
+            assert session["token"]
+            reused = c.post("/api/auth/oidc/exchange", json={"code": login_code})
+            assert reused.status_code == 400
+
+            alice_headers = {"Authorization": f"Bearer {session['token']}"}
+            assert c.get("/api/console/overview", headers=alice_headers).status_code == 200
+            assert c.get("/api/auth/me", headers=alice_headers).json()["user"]["oidc"] is True
+            users = c.get("/api/users", headers=admin_headers).json()
+            alice = next(u for u in users if u["username"] == "alice@example.com")
+            promoted = c.patch(
+                f"/api/users/{alice['id']}", headers=admin_headers, json={"role": "admin"}
+            )
+            assert promoted.status_code == 200
+            assert c.get("/api/console/overview", headers=alice_headers).status_code == 200
+            assert c.get("/api/users", headers=alice_headers).status_code == 200
+            audit = c.get("/api/console/audit", headers=admin_headers).json()
+            actions = {row["action"] for row in audit}
+            assert {"oidc.provision", "oidc.login"} <= actions
+    finally:
+        console_api._limiter.enabled = old_enabled
+        console_api._limiter.reset()
+
+
+def test_oidc_rejects_bad_domain_unverified_and_local_collision(store, tmp_path, monkeypatch):
+    old_enabled = console_api._limiter.enabled
+    console_api._limiter.enabled = False
+    console_api._limiter.reset()
+    app = _oidc_app(store, tmp_path)
+    try:
+        with TestClient(app) as c:
+            _, admin_headers = _setup(c)
+            _create_user(client=c, admin_headers=admin_headers, username="local@example.com", role="viewer")
+
+            def attempt(claims):
+                captured = {}
+
+                def fake_auth_url(cfg, state, nonce, challenge, redirect_uri):
+                    captured["nonce"] = nonce
+                    return f"https://idp.example/authorize?state={state}"
+
+                monkeypatch.setattr(
+                    console_api.console_oidc, "authorization_url", fake_auth_url
+                )
+                start = c.get("/api/auth/oidc/start", follow_redirects=False)
+                state = parse_qs(urlparse(start.headers["location"]).query)["state"][0]
+
+                def fake_exchange(cfg, code, verifier, redirect_uri):
+                    return "id-token", "https://idp.example", "https://idp.example/jwks"
+
+                def fake_verify(cfg, token, nonce, issuer, jwks_uri):
+                    assert nonce == captured["nonce"]
+                    return claims
+
+                monkeypatch.setattr(
+                    console_api.console_oidc, "exchange_code", fake_exchange
+                )
+                monkeypatch.setattr(
+                    console_api.console_oidc, "verify_id_token", fake_verify
+                )
+                res = c.get(
+                    f"/api/auth/oidc/callback?code=provider-code&state={state}",
+                    follow_redirects=False,
+                )
+                assert res.status_code == 302
+                fragment = parse_qs(urlparse(res.headers["location"]).fragment)
+                return fragment["oidc_error"][0]
+
+            before = len(c.get("/api/users", headers=admin_headers).json())
+            assert "not allowed" in attempt(
+                {"sub": "s1", "email": "bob@other.com", "email_verified": True}
+            )
+            assert "not verified" in attempt(
+                {"sub": "s2", "email": "bob@example.com", "email_verified": False}
+            )
+            assert "already exists" in attempt(
+                {"sub": "s3", "email": "local@example.com", "email_verified": True}
+            )
+            assert len(c.get("/api/users", headers=admin_headers).json()) == before
+    finally:
+        console_api._limiter.enabled = old_enabled
+        console_api._limiter.reset()
 
 
 def test_login_failure_and_lockout(client, store):
