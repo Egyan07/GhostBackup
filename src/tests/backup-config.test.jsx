@@ -175,6 +175,29 @@ describe("BackupConfig", () => {
     expect(apiMocks.ssdStatus).toHaveBeenCalledTimes(2);
   });
 
+  it("shows 0 as no limit and saves values above 100 GB", async () => {
+    apiMocks.getConfig.mockResolvedValue({
+      ssd_path: "",
+      schedule: { time: "08:00", timezone: "Europe/London" },
+      performance: { concurrency: 4, max_file_size_gb: 0 },
+      backup: { verify_checksums: true, exclude_patterns: [] },
+      sources: [],
+    });
+
+    render(<BackupConfig />);
+
+    const input = await screen.findByDisplayValue("0");
+    expect(input.max).toBe("");
+    fireEvent.change(input, { target: { value: "1024" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[0]);
+
+    await waitFor(() =>
+      expect(apiMocks.updateConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ max_file_size_gb: 1024 })
+      )
+    );
+  });
+
   it("persists source toggle changes through the API", async () => {
     apiMocks.updateSite.mockResolvedValue({
       source: { label: "Accounts", path: "/data/accounts", enabled: false },

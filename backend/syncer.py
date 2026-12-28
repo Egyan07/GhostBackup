@@ -458,7 +458,7 @@ class LocalSyncer:
         This includes unchanged files and is used for the ransomware baseline.
         If scan_errors is given, unreadable changed files are appended there as
         failure entries. If scan_warnings is given, unreadable unchanged files
-        are appended there as warnings.
+        and oversized files are appended there as warnings.
         """
         label    = source.get("label") or source.get("name", "?")
         src_path = Path(source["path"])
@@ -510,10 +510,25 @@ class LocalSyncer:
                 continue
             size  = stat.st_size
             mtime = stat.st_mtime
-            if size > max_size:
+            if max_size and size > max_size:
+                limit_gb = max_size / (1024**3)
                 logger.warning(
                     f"Skipping oversized file ({size / (1024**3):.1f} GB): {rel}"
                 )
+                if scan_warnings is not None:
+                    scan_warnings.append({
+                        "file": entry.name,
+                        "library": label,
+                        "source_label": label,
+                        "original_path": str(original),
+                        "rel_path": rel,
+                        "kind": "oversized",
+                        "size": size,
+                        "error": (
+                            f"File is too large ({size / (1024**3):.1f} GB) — "
+                            f"over the {limit_gb:g} GB limit and was skipped"
+                        ),
+                    })
                 skipped += 1
                 continue
 

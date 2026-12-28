@@ -343,10 +343,10 @@ class TestConfigInjection:
         resp = client.patch("/config", json={"concurrency": -5})
         assert resp.status_code in (200, 400, 422)
 
-    def test_zero_max_file_size(self, client):
-        """max_file_size_gb set to zero."""
+    def test_zero_max_file_size_means_no_limit(self, client):
+        """max_file_size_gb set to zero means no limit."""
         resp = client.patch("/config", json={"max_file_size_gb": 0})
-        assert resp.status_code in (200, 400, 422)
+        assert resp.status_code == 200
 
 
 # ── 4. API auth edge cases ───────────────────────────────────────────────────

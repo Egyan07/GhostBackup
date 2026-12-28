@@ -21,7 +21,7 @@ schedule:
 
 performance:
   concurrency: 4             # Parallel copy threads
-  max_file_size_gb: 5
+  max_file_size_gb: 5        # Skip larger files and raise an alert (0 = no limit)
   chunk_size_mb: 4
 
 backup:

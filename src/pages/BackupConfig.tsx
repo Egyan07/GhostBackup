@@ -441,13 +441,13 @@ export default function BackupConfig() {
             />
           </div>
           <div className="fg">
-            <label className="input-label">Max file size (GB)</label>
+            <label className="input-label">Max file size (GB, 0 = no limit)</label>
             <input
               className="fi"
               type="number"
-              min="1"
-              max="100"
-              value={cfg.performance?.max_file_size_gb || 5}
+              min="0"
+              step="1"
+              value={cfg.performance?.max_file_size_gb ?? 5}
               onChange={(e) =>
                 setCfg((c) =>
                   c

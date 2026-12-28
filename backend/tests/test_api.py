@@ -429,7 +429,7 @@ class TestConfigValidation:
         {"schedule_time": "25:00"},
         {"timezone": "Mars/Phobos"},
         {"concurrency": 0},
-        {"max_file_size_gb": 101},
+        {"max_file_size_gb": -1},
         {"compression_level": 23},
         {"ssd_path": "https://example.com/ssd"},
     ])
@@ -443,6 +443,15 @@ class TestConfigValidation:
         c._api._scheduler.reschedule.assert_not_called()
         c._api._watcher.reload_sources.assert_not_called()
 
+    def test_zero_and_large_max_file_size_are_accepted(self, real_config_client):
+        c = real_config_client
+        r = c.patch("/config", json={"max_file_size_gb": 0})
+        assert r.status_code == 200
+        assert c._cfg.max_file_size_bytes == 0
+        r = c.patch("/config", json={"max_file_size_gb": 1024})
+        assert r.status_code == 200
+        assert c._cfg.max_file_size_bytes == 1024 * 1024 ** 3
+
     def test_mixed_valid_and_invalid_config_update_is_atomic(self, real_config_client):
         c = real_config_client
         r = c.patch("/config", json={"concurrency": 8, "timezone": "Mars/Phobos"})

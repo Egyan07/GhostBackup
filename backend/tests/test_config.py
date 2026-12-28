@@ -42,6 +42,17 @@ def test_non_mapping_yaml_root_recovers_defaults(tmp_path):
     assert len(list(tmp_path.glob("config.yaml.broken-*"))) == 1
 
 
+def test_loaded_max_file_size_allows_zero_and_repairs_negative(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"performance": {"max_file_size_gb": 0}}), encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+    assert cfg.max_file_size_bytes == 0
+
+    path.write_text(yaml.safe_dump({"performance": {"max_file_size_gb": -5}}), encoding="utf-8")
+    cfg = ConfigManager(config_path=path)
+    assert cfg.max_file_size_bytes == 5 * 1024 ** 3
+
+
 def test_invalid_loaded_fields_are_repaired_and_valid_fields_kept(tmp_path):
     path = tmp_path / "config.yaml"
     data = {
@@ -362,11 +373,16 @@ def test_validate_update_rejects_concurrency_out_of_range(cfg):
         cfg.update({"concurrency": 33})
 
 
-def test_validate_update_rejects_max_file_size_out_of_range(cfg):
+def test_validate_update_rejects_negative_max_file_size(cfg):
     with pytest.raises(ValueError, match="max_file_size_gb"):
-        cfg.update({"max_file_size_gb": 0})
-    with pytest.raises(ValueError, match="max_file_size_gb"):
-        cfg.update({"max_file_size_gb": 101})
+        cfg.update({"max_file_size_gb": -1})
+
+
+def test_validate_update_allows_unlimited_and_large_max_file_size(cfg):
+    cfg.update({"max_file_size_gb": 0})
+    assert cfg.max_file_size_bytes == 0
+    cfg.update({"max_file_size_gb": 1024})
+    assert cfg.max_file_size_bytes == 1024 * 1024 ** 3
 
 
 def test_validate_update_rejects_circuit_breaker_out_of_range(cfg):
@@ -386,7 +402,7 @@ def test_validate_update_accepts_valid_values(cfg):
         "schedule_time": "09:30",
         "timezone": "UTC",
         "concurrency": 8,
-        "max_file_size_gb": 10,
+        "max_file_size_gb": 0,
         "circuit_breaker_threshold": 0.1,
         "exclude_patterns": ["*.tmp", "~$*"],
     })

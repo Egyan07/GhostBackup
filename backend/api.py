@@ -1301,6 +1301,24 @@ async def run_backup_job(
                             f"{label}: {warning.get('file', 'file')} skipped: "
                             f"{warning.get('error', 'unreadable')}",
                         )
+                    oversized = [w for w in scan_warnings if w.get("kind") == "oversized"]
+                    if oversized:
+                        names = ", ".join(
+                            f"{w.get('file', 'file')} ({int(w.get('size') or 0) / (1024**3):.1f} GB)"
+                            for w in oversized[:3]
+                        )
+                        if len(oversized) > 3:
+                            names += f" and {len(oversized) - 3} more"
+                        await reporter.alert_and_notify(
+                            level="warn",
+                            title="Large file skipped",
+                            body=(
+                                f"{len(oversized)} file(s) in {label} are larger than the "
+                                f"max file size limit and were skipped: {names}."
+                            ),
+                            run_id=run_id,
+                            send_email=False,
+                        )
                     guard_hit = await asyncio.to_thread(
                         evaluate_source_guard, cfg, manifest, source, changed_files
                     )

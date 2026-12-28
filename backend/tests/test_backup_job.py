@@ -746,6 +746,52 @@ class TestRunBackupJobBaseline:
         ]
         assert warn_calls
 
+    def test_oversized_file_warning_raises_one_alert(self, tmp_path):
+        src = tmp_path / "source"
+        src.mkdir()
+        cfg = _make_cfg(source_path=str(src))
+        manifest = _make_manifest(run_id=1)
+        warnings = [
+            {
+                "file": "big-one.bin", "library": "Accounts",
+                "original_path": str(src / "big-one.bin"),
+                "kind": "oversized", "size": 12 * 1024 ** 3,
+                "error": "File is too large (12.0 GB) — over the 5 GB limit and was skipped",
+            },
+            {
+                "file": "big-two.bin", "library": "Accounts",
+                "original_path": str(src / "big-two.bin"),
+                "kind": "oversized", "size": 20 * 1024 ** 3,
+                "error": "File is too large (20.0 GB) — over the 5 GB limit and was skipped",
+            },
+            {
+                "file": "locked.xlsx", "library": "Accounts",
+                "original_path": str(src / "locked.xlsx"),
+                "error": "Locked or unreadable, cached unchanged check skipped — in use",
+            },
+        ]
+        syncer = _make_syncer(
+            changed_files=[], present_paths=[], warnings_fixture=warnings,
+        )
+        reporter = _make_reporter()
+
+        with patch("api._backup_manifest_to_ssd", new=AsyncMock()), \
+             patch("api._retry_locked_files", new=AsyncMock()):
+            _run(run_backup_job(
+                full=False, sources=None,
+                cfg=cfg, manifest=manifest,
+                reporter=reporter, syncer=syncer,
+            ))
+
+        reporter.alert_and_notify.assert_awaited_once()
+        kwargs = reporter.alert_and_notify.await_args.kwargs
+        assert kwargs["level"] == "warn"
+        assert kwargs["title"] == "Large file skipped"
+        assert "2 file(s) in Accounts" in kwargs["body"]
+        assert "big-one.bin (12.0 GB)" in kwargs["body"]
+        assert "big-two.bin (20.0 GB)" in kwargs["body"]
+        assert "locked.xlsx" not in kwargs["body"]
+
 
 class TestRunBackupJobCancellation:
     def setup_method(self):

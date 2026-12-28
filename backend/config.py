@@ -320,7 +320,7 @@ class ConfigManager:
         check("schedule", "retry_delay_minutes", lambda v: is_int(v) and v >= 0)
 
         check("performance", "concurrency", lambda v: is_int(v) and 1 <= v <= 32)
-        check("performance", "max_file_size_gb", lambda v: is_int(v) and 1 <= v <= 100)
+        check("performance", "max_file_size_gb", lambda v: is_int(v) and v >= 0)
         check("performance", "chunk_size_mb", lambda v: is_int(v) and 1 <= v <= 1024)
 
         for key in ("verify_checksums", "vss_enabled", "dedup_enabled"):
@@ -976,8 +976,8 @@ class ConfigManager:
                 raise ValueError("concurrency must be an integer between 1 and 32")
         if "max_file_size_gb" in updates:
             v = updates["max_file_size_gb"]
-            if not isinstance(v, int) or not (1 <= v <= 100):
-                raise ValueError("max_file_size_gb must be an integer between 1 and 100")
+            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                raise ValueError("max_file_size_gb must be a non-negative integer (0 = no limit)")
         if "circuit_breaker_threshold" in updates:
             v = updates["circuit_breaker_threshold"]
             if not isinstance(v, (int, float)) or not (0.0 <= v <= 1.0):

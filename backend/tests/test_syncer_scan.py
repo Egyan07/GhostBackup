@@ -319,9 +319,30 @@ class TestScanSourceSizeLimit:
         cfg.max_file_size_bytes = 10  # 10 bytes limit
         s = LocalSyncer(config=cfg, manifest=_make_manifest())
         _write(source_dir, "big.bin", b"A" * 100)  # 100 bytes — over limit
-        changed, skipped = s.scan_source({"label": "T", "path": str(source_dir)})
+        warnings: list[dict] = []
+        changed, skipped = s.scan_source(
+            {"label": "T", "path": str(source_dir)}, scan_warnings=warnings
+        )
         assert changed == []
         assert skipped == 1
+        assert len(warnings) == 1
+        assert warnings[0]["kind"] == "oversized"
+        assert warnings[0]["file"] == "big.bin"
+        assert warnings[0]["size"] == 100
+        assert "too large" in warnings[0]["error"].lower()
+
+    def test_zero_max_size_means_no_limit(self, source_dir):
+        cfg = _make_config()
+        cfg.max_file_size_bytes = 0
+        s = LocalSyncer(config=cfg, manifest=_make_manifest())
+        _write(source_dir, "big.bin", b"A" * 1024)
+        warnings: list[dict] = []
+        changed, skipped = s.scan_source(
+            {"label": "T", "path": str(source_dir)}, scan_warnings=warnings
+        )
+        assert [item["name"] for item in changed] == ["big.bin"]
+        assert skipped == 0
+        assert warnings == []
 
     def test_file_within_size_limit_included(self, source_dir):
         cfg = _make_config()
