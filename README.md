@@ -91,6 +91,61 @@ python backend/cli.py restore --run-id 1 --library Documents --destination /tmp/
 
 `backup` returns exit code 0 only when every source succeeds. `verify` and `restore` return 0 when no file fails or is missing. Add `--overwrite` to a restore to replace files in the destination, or `--dry-run` to count files without writing.
 
+### Background service
+
+`python backend/service_runner.py run` runs the scheduler and watcher without the Electron window. It has no local HTTP API. It writes a state file (`ghostbackup-service.json` beside the config folder) and removes it on clean exit. It reads `.env.local` beside the config or in its parent folders; use `--env-file`, `--config`, `--db`, `--state-file` and `--log-file` to override paths.
+
+Check or stop a running per-user service:
+
+```bash
+python backend/service_runner.py status
+python backend/service_runner.py stop
+```
+
+On Linux, run it as a systemd user unit. Replace the paths with your checkout or install location:
+
+```ini
+# ~/.config/systemd/user/ghostbackup.service
+[Unit]
+Description=GhostBackup background backup service
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/you/GhostBackup
+ExecStart=/usr/bin/python3 /home/you/GhostBackup/backend/service_runner.py run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now ghostbackup.service
+journalctl --user -u ghostbackup.service -f
+```
+
+On Windows, start the per-user daemon at login with Task Scheduler or `schtasks`:
+
+```bat
+schtasks /Create /SC ONLOGON /TN "GhostBackup Background Service" /RL LIMITED /F ^
+  /TR "\"C:\Path\To\python.exe\" \"C:\Path\To\backend\service_runner.py\" run"
+```
+
+For a machine-wide Windows service, install `pywin32` as an administrator, put `config.yaml` in `C:\ProgramData\GhostBackup\config\config.yaml` and the secrets in `C:\ProgramData\GhostBackup\.env.local`, then run:
+
+```bat
+python -m pip install pywin32
+python backend\service_windows.py install
+python backend\service_windows.py start
+```
+
+Stop or remove it with `service_windows.py stop` and `service_windows.py remove`. Give the service account read and write access to `C:\ProgramData\GhostBackup`. A machine-wide service runs as its service account, not your desktop user: it does not read your per-user Windows Credential Manager or mapped drives. Put encryption, cloud and SMB secrets in the service's `.env.local`, and use local paths or full UNC paths.
+
+The desktop app checks the service state file, including the machine-wide marker in `C:\ProgramData\GhostBackup\ghostbackup-service.json` on Windows. When the service is running, the app keeps its own scheduler and watcher off and rejects manual backups and watcher changes with a conflict message. Stop the service before taking over from the app. Restart the service after changing the schedule or sources in the app.
+
 ## Getting files back
 
 The **Restore** page lists the runs you can restore from. Pick a date and a library, then tick the files you want or search by name. If you tick nothing, the whole library as it was at that backup is restored. Run a dry-run preview first. Restore writes decrypted files to a folder you choose or back to their original locations. Every restored file is checked against its backup hash, and existing files are skipped unless you turn on Replace existing files.
@@ -156,7 +211,7 @@ Known limits:
 - Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on. VSS snapshots, full disk images and recovery media are Windows only.
 - One desktop user per PC. The central console has no remote control, MFA, SSO or multi-tenant support.
-- The watcher runs while the app is open. Background service mode and login startup on Linux are not included yet; the startup entry is Windows only.
+- The watcher runs while the app is open. Background service mode has no local HTTP API and does not reload config edits until it restarts. Linux has no automatic login startup entry; use the systemd user unit example. The Windows startup entry is Windows only.
 - File size tested up to 1 TB with a sparse file (small data extents). Also tested with a 56 GB compressible file and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
@@ -172,7 +227,7 @@ npm run dev          # Vite on port 3000 plus Electron
 
 | Check | Command |
 |---|---|
-| Backend tests (832) | `pytest backend/tests -v` |
+| Backend tests (839) | `pytest backend/tests -v` |
 | Frontend tests (348) | `npm run test:frontend` |
 | Electron tests (133) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |

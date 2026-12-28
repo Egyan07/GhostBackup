@@ -9,7 +9,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from chunk_store import storage_available
 from config import ConfigManager
@@ -18,7 +18,7 @@ from syncer import LocalSyncer
 from utils import fmt_bytes
 
 
-def _default_config_path() -> Path:
+def default_config_path() -> Path:
     env_path = os.getenv("GHOSTBACKUP_CONFIG")
     if env_path:
         return Path(env_path)
@@ -28,7 +28,7 @@ def _default_config_path() -> Path:
     return Path(__file__).resolve().parent / "config" / "config.yaml"
 
 
-def _default_db_path() -> Path:
+def default_db_path() -> Path:
     env_path = os.getenv("GHOSTBACKUP_DB_PATH")
     if env_path:
         return Path(env_path)
@@ -50,9 +50,11 @@ def load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
-def _load_env(args: argparse.Namespace, config_path: Path) -> None:
-    if args.env_file:
-        load_env_file(Path(args.env_file))
+def load_env_for_config(
+    config_path: Path, env_file: Optional[Union[str, Path]] = None
+) -> None:
+    if env_file:
+        load_env_file(Path(env_file))
         return
     resolved = config_path.expanduser().resolve()
     candidates = [
@@ -67,9 +69,9 @@ def _load_env(args: argparse.Namespace, config_path: Path) -> None:
 
 
 def _open(args: argparse.Namespace) -> tuple[ConfigManager, ManifestDB, LocalSyncer]:
-    config_path = Path(args.config) if args.config else _default_config_path()
-    db_path = Path(args.db) if args.db else _default_db_path()
-    _load_env(args, config_path)
+    config_path = Path(args.config) if args.config else default_config_path()
+    db_path = Path(args.db) if args.db else default_db_path()
+    load_env_for_config(config_path, args.env_file)
     cfg = ConfigManager(config_path=config_path)
     manifest = ManifestDB(db_path=db_path)
     cfg.set_manifest(manifest)

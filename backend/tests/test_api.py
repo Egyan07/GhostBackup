@@ -146,6 +146,39 @@ def real_config_client(tmp_path):
 
 # ── /health ────────────────────────────────────────────────────────────────────
 
+class TestServiceCoexistence:
+    def test_service_mode_disables_app_scheduler_watcher_and_runs(self, tmp_path):
+        mock_cfg = _make_config()
+        mock_cfg.config_path = tmp_path / "config.yaml"
+        mock_mani = _make_manifest()
+        mock_rep = _make_reporter()
+        mock_sync = _make_syncer()
+        mock_sched = _make_scheduler()
+        mock_watch = _make_watcher()
+        with (
+            patch("api.ConfigManager", return_value=mock_cfg),
+            patch("api.ManifestDB", return_value=mock_mani),
+            patch("api.Reporter", return_value=mock_rep),
+            patch("api.LocalSyncer", return_value=mock_sync),
+            patch("api.BackupScheduler", return_value=mock_sched),
+            patch("api.FileWatcher", return_value=mock_watch),
+            patch("api.get_ssd_status", return_value={"status": "ok"}),
+            patch("api.is_service_running", return_value=True),
+        ):
+            import api as api_module
+            api_module._limiter.reset()
+            with TestClient(api_module.app, raise_server_exceptions=True) as c:
+                health = c.get("/health")
+                assert health.status_code == 200
+                assert health.json()["service_running"] is True
+                assert c.post("/run/start", json={"full": True, "sources": []}).status_code == 409
+                assert c.post("/watcher/start").status_code == 409
+                assert c.post("/watcher/stop").status_code == 409
+        mock_sched.start.assert_not_called()
+        mock_watch.start.assert_not_called()
+        mock_mani.recover_interrupted_runs.assert_not_called()
+
+
 class TestHealth:
     def test_returns_ok(self, client):
         r = client.get("/health")

@@ -51,6 +51,7 @@ npm-debug.log*
 
 # Temp / crash files
 *.ghosttmp
+ghostbackup-service.json*
 
 # Rust build output for the VSS service and storage engine
 vss-service/target/

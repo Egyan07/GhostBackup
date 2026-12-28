@@ -59,6 +59,7 @@ from ransomware import (
 )
 from reporter import Reporter, AlertLevel, build_health_report_html
 from network_target import is_unc_path, probe_target_writable
+from service_state import is_service_running
 from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
 from watcher import FileWatcher
@@ -146,6 +147,19 @@ _media_state: dict[str, Any] = {
     "log_path": None,
 }
 _media_state_lock: threading.Lock = threading.Lock()
+
+
+def _service_is_running(cfg: Optional[ConfigManager] = None) -> bool:
+    active_cfg = cfg or _config
+    if active_cfg is None:
+        return False
+    path = getattr(active_cfg, "config_path", None)
+    if not isinstance(path, (str, Path)):
+        return False
+    try:
+        return is_service_running(path)
+    except Exception:
+        return False
 
 
 def _get_active_run_snapshot() -> Optional[dict]:
@@ -283,21 +297,32 @@ async def lifespan(app: FastAPI):
     _config   = ConfigManager()
     _manifest = ManifestDB()
     _config.set_manifest(_manifest)
+    service_owns_background = _service_is_running(_config)
 
     _reporter  = Reporter(_config, manifest=_manifest)
     _syncer    = LocalSyncer(_config, _manifest)
     _scheduler = BackupScheduler(_config, run_backup_job, reporter=_reporter)
 
-    _recover_interrupted_runs(_manifest, _reporter)
+    if service_owns_background:
+        logger.info(
+            "Background service is running — scheduler and watcher stay off in the desktop backend"
+        )
+    else:
+        _recover_interrupted_runs(_manifest, _reporter)
 
     _reporter.set_notify_callback(_desktop_notify)
     _scheduler.set_manifest(_manifest)
     _scheduler.set_syncer(_syncer)
-    _scheduler.start()
+    if not service_owns_background:
+        _scheduler.start()
 
     loop = asyncio.get_running_loop()
     _watcher = FileWatcher(_config, run_backup_job, loop)
-    if _config.get_enabled_sources() and _config.watcher_enabled:
+    if (
+        not service_owns_background
+        and _config.get_enabled_sources()
+        and _config.watcher_enabled
+    ):
         try:
             _watcher.start()
         except Exception as e:
@@ -313,7 +338,8 @@ async def lifespan(app: FastAPI):
     logger.info(f"GhostBackup API ready on http://127.0.0.1:{API_PORT}")
 
     # ── Startup spot-check (non-blocking) ────────────────────────────────────
-    asyncio.create_task(_startup_spot_check(_syncer, _manifest, _reporter))
+    if not service_owns_background:
+        asyncio.create_task(_startup_spot_check(_syncer, _manifest, _reporter))
 
     async def _cleanup_vss_task() -> None:
         try:
@@ -393,7 +419,7 @@ async def lifespan(app: FastAPI):
     logger.info("GhostBackup API shutting down…")
     if _watcher and _watcher.is_running:
         _watcher.stop()
-    if _scheduler:
+    if _scheduler and _scheduler.is_running():
         _scheduler.stop()
     if _manifest:
         _manifest.close()
@@ -1892,6 +1918,7 @@ async def health(cfg: ConfigManager = Depends(provide_config),
         "encryption_active": syncer.encryption_active if syncer else False,
         "hkdf_salt_active":  bool(cfg.hkdf_salt != b"ghostbackup-stream-v1"),
         "key_storage":       cfg.key_storage_method,
+        "service_running":   _service_is_running(cfg),
     }
 
 
@@ -2470,6 +2497,12 @@ async def start_run(request: Request, req: RunRequest, background_tasks: Backgro
                     reporter: Reporter = Depends(get_reporter),
                     syncer: LocalSyncer = Depends(get_syncer),
                     scheduler: BackupScheduler = Depends(get_scheduler)):
+    if _service_is_running(cfg):
+        raise HTTPException(
+            409,
+            "The background service is running and owns backups. Stop the service "
+            "before starting a backup from the app.",
+        )
     if is_backups_paused(manifest):
         raise HTTPException(
             409,
@@ -2672,16 +2705,22 @@ async def update_config(req: ConfigUpdateRequest,
         ignored = cfg.update(updates)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    if "schedule_time" in updates or "timezone" in updates:
+    service_owns_background = _service_is_running(cfg)
+    if (
+        ("schedule_time" in updates or "timezone" in updates)
+        and scheduler
+        and scheduler.is_running()
+    ):
         scheduler.reschedule(cfg.schedule_time, cfg.timezone)
     global _syncer
     assert _manifest is not None
     _syncer = LocalSyncer(cfg, _manifest)
-    if watcher_enabled is True and watcher and not watcher.is_running:
-        if cfg.get_enabled_sources():
-            watcher.reload_sources()
-    elif watcher_enabled is False and watcher and watcher.is_running:
-        watcher.stop()
+    if not service_owns_background:
+        if watcher_enabled is True and watcher and not watcher.is_running:
+            if cfg.get_enabled_sources():
+                watcher.reload_sources()
+        elif watcher_enabled is False and watcher and watcher.is_running:
+            watcher.stop()
     response = {"message": "Config updated", "config": cfg.to_dict_safe()}
     if ignored:
         response["ignored_keys"] = ignored
@@ -2689,7 +2728,7 @@ async def update_config(req: ConfigUpdateRequest,
 
 
 def _sync_watcher_after_source_change(cfg: ConfigManager, watcher: Optional[FileWatcher]) -> None:
-    if not watcher:
+    if not watcher or _service_is_running(cfg):
         return
     if cfg.watcher_enabled:
         watcher.reload_sources()
@@ -2717,7 +2756,7 @@ async def reset_config(cfg: ConfigManager = Depends(provide_config),
     if not cfg:
         raise HTTPException(500, "Config not initialised")
     cfg.reset_to_defaults()
-    if scheduler:
+    if scheduler and scheduler.is_running():
         scheduler.reschedule(cfg.schedule_time, cfg.timezone)
     if watcher and watcher.is_running:
         watcher.stop()
@@ -3090,6 +3129,11 @@ async def watcher_status(watcher: FileWatcher = Depends(get_watcher)):
 @app.post("/watcher/start")
 async def watcher_start(cfg: ConfigManager = Depends(provide_config),
                         watcher: FileWatcher = Depends(get_watcher)):
+    if _service_is_running(cfg):
+        raise HTTPException(
+            409,
+            "The background service is running and owns the watcher. Manage it through the service.",
+        )
     if not watcher:
         raise HTTPException(503, "Watcher not initialised")
     if watcher.is_running:
@@ -3106,6 +3150,11 @@ async def watcher_start(cfg: ConfigManager = Depends(provide_config),
 @app.post("/watcher/stop")
 async def watcher_stop(cfg: ConfigManager = Depends(provide_config),
                        watcher: FileWatcher = Depends(get_watcher)):
+    if _service_is_running(cfg):
+        raise HTTPException(
+            409,
+            "The background service is running and owns the watcher. Stop the service to change it.",
+        )
     if not watcher:
         raise HTTPException(503, "Watcher not initialised")
     if not watcher.is_running:

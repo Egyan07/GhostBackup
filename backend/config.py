@@ -259,6 +259,10 @@ class ConfigManager:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             self._save()
 
+    @property
+    def config_path(self) -> Path:
+        return self._path
+
     def _backup_config_file(self, suffix: str) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         backup = self._path.with_name(f"{self._path.name}.{suffix}-{stamp}")
