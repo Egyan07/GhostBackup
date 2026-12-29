@@ -75,12 +75,18 @@ def test_backup_restore_to_primary_and_secondary_smb_shares(
     secondary = unc + "\\secondary"
     _fake_secret_factory(monkeypatch)
 
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    data = (b"mixed-smb-share-data-" * 4000) + bytes(range(256)) * 40
+    (source_dir / "smb-file.bin").write_bytes(data)
+
     cfg = ConfigManager(config_path=tmp_path / "config.yaml")
     cfg.update({
         "ssd_path": unc,
         "secondary_ssd_path": secondary,
         "dedup_enabled": dedup,
         "max_file_size_gb": 0,
+        "sources": [{"label": "Docs", "path": str(source_dir), "enabled": True}],
     })
     manifest = ManifestDB(tmp_path / "manifest.db")
     syncer = LocalSyncer(cfg, manifest)
@@ -90,11 +96,6 @@ def test_backup_restore_to_primary_and_secondary_smb_shares(
     assert status["status"] == "ok", status
     assert status.get("network") is True
     assert status.get("fs_type") == "smb"
-
-    source_dir = tmp_path / "source"
-    source_dir.mkdir()
-    data = (b"mixed-smb-share-data-" * 4000) + bytes(range(256)) * 40
-    (source_dir / "smb-file.bin").write_bytes(data)
 
     try:
         changed, _skipped = syncer.scan_source(
