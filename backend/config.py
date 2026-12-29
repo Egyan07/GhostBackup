@@ -26,7 +26,8 @@ logger = logging.getLogger("config")
 
 _keyring: Any = None
 try:
-    import keyring as _keyring  # type: ignore[import-untyped]
+    import keyring as _keyring_module  # type: ignore[import-untyped]
+    _keyring = _keyring_module
     logger.info("Keyring available — secrets can use the system credential store")
 except ImportError:
     logger.info("Keyring not installed — using environment variables for secrets")

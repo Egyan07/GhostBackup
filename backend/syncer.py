@@ -15,7 +15,7 @@ import struct
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Iterator, Optional
 
 import psutil
 import xxhash
@@ -604,7 +604,7 @@ def _write_sparse_file_container(
 
 def _iter_sparse_container_events(
     crypto: _CryptoHelper, src_path: Any
-) -> Iterator[tuple[str, Any, Any]]:
+) -> Generator[tuple[str, Any, Any], None, None]:
     with open(_extended_path(Path(src_path)), "rb") as fin:
         size, ranges = _read_sparse_container_header(fin)
         yield ("header", size, ranges)
@@ -709,7 +709,7 @@ def _verify_sparse_container(crypto: _CryptoHelper, path: Any) -> str:
         for kind, _offset, payload in events:
             if kind == "data":
                 hasher.update(payload)
-        return hasher.finish()
+        return str(hasher.finish())
     finally:
         events.close()
 
