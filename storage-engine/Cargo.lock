@@ -422,6 +422,7 @@ dependencies = [
  "futures",
  "object_store",
  "pyo3",
+ "pyo3-build-config",
  "sha2",
  "tokio",
  "zstd",
