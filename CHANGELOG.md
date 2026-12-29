@@ -4,6 +4,26 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.2.0 — macOS, Linux, MFA, SSO and Large Files
+
+### Added
+- **macOS support.** Unsigned Intel and Apple Silicon DMG and zip packages. Local drives, S3-compatible cloud storage, SMB shares, the system credential store, a Start at Login toggle and a launchd service example.
+- **Linux packages.** AppImage and deb packages with a bundled standalone Python runtime. Local drives, S3-compatible cloud storage and a systemd user service example.
+- **SMB network share targets.** Primary and secondary targets can be Windows or macOS SMB shares. Credentials stay in the system credential store.
+- **Large and sparse files.** Sparse files up to 1 TB copy only written data. The mixed-data check covers a 1 GiB file, and the maximum file size setting is raised.
+- **Background service.** The scheduler and watcher run without the Electron window, with a per-user daemon, state file, Windows machine service and systemd or launchd examples.
+- **Console TOTP MFA.** Authenticator-app MFA is required for admins and optional for operators and viewers. Setup shows a QR code, setup key and eight single-use recovery codes. Each TOTP code works once; a replayed code is rejected.
+- **Console OIDC SSO.** Optional OpenID Connect sign-in works with Google, Microsoft Entra ID, Keycloak and Authentik. Approved email domains create Viewer accounts. Local login stays available as break-glass.
+
+### Fixed
+- **CI and packaging.** Added Linux and macOS packages, fixed standalone Python bundling, Linux package metadata and macOS storage linker flags. Fixed mypy checks and the SMB restore test setup.
+
+### Tests
+- 856 backend tests, 353 frontend tests, 134 Electron tests and 35 Rust tests.
+
+### Upgrade notes
+- The console database migration adds a TOTP replay counter automatically.
+
 ## v4.1.2 — Restore Progress and Watcher Fix
 
 ### Fixed
