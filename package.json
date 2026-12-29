@@ -2,7 +2,10 @@
   "name": "ghostbackup",
   "version": "4.1.2",
   "description": "Encrypted Windows backup, ransomware protection, recovery media and central console",
-  "author": "Egyan07",
+  "author": {
+    "name": "Egyan07",
+    "email": "alexisegyan1232@gmail.com"
+  },
   "license": "MIT",
   "engines": {
     "node": ">=22.0.0"
