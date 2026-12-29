@@ -86,8 +86,8 @@ def test_backup_restore_to_primary_and_secondary_smb_shares(
         "secondary_ssd_path": secondary,
         "dedup_enabled": dedup,
         "max_file_size_gb": 0,
-        "sources": [{"label": "Docs", "path": str(source_dir), "enabled": True}],
     })
+    cfg.add_site({"label": "Docs", "path": str(source_dir), "enabled": True})
     manifest = ManifestDB(tmp_path / "manifest.db")
     syncer = LocalSyncer(cfg, manifest)
 
