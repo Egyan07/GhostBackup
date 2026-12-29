@@ -139,7 +139,11 @@ function Notice({ tone, children }: { tone: "ok" | "error" | "info"; children: R
 // ── First-run setup and login ────────────────────────────────────────────────
 
 function MfaSetupPanel({ onDone }: { onDone: () => void }) {
-  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
+  const [setup, setSetup] = useState<{
+    secret: string;
+    otpauth_uri: string;
+    qr_data_uri: string;
+  } | null>(null);
   const [code, setCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -201,8 +205,10 @@ function MfaSetupPanel({ onDone }: { onDone: () => void }) {
   return (
     <div className="gb-stack">
       <p className="gb-muted">
-        Add this setup key to your authenticator app, then enter the 6-digit code it shows.
+        Scan this QR code with your authenticator app, or add the setup key, then enter the 6-digit
+        code it shows.
       </p>
+      <img className="gb-qr" src={setup.qr_data_uri} alt="QR code for authenticator setup" />
       <p>
         <code>{setup.secret}</code>
       </p>

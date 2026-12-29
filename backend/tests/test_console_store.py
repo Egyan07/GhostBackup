@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import auth  # noqa: E402
 import console_agent  # noqa: E402
 import console_mail  # noqa: E402
 from auth import (  # noqa: E402
@@ -26,6 +27,7 @@ from auth import (  # noqa: E402
     normalize_recovery_code,
     role_at_least,
     totp_code,
+    totp_matching_counter,
     totp_provisioning_uri,
     validate_password,
     validate_role,
@@ -94,6 +96,9 @@ def test_auth_helpers():
     assert verify_totp(secret, code, timestamp=1_700_000_030)
     assert not verify_totp(secret, code, timestamp=1_700_000_090)
     assert not verify_totp(secret, "bad", timestamp=1_700_000_000)
+    assert totp_matching_counter(secret, code, timestamp=1_700_000_000) == 1_700_000_000 // 30
+    assert totp_matching_counter(secret, code, timestamp=1_700_000_030) == 1_700_000_000 // 30
+    assert totp_matching_counter(secret, code, timestamp=1_700_000_090) is None
     assert totp_provisioning_uri(secret, "admin").startswith("otpauth://totp/")
     recovery = new_recovery_codes()
     assert len(recovery) == 8
@@ -176,26 +181,35 @@ def test_users_and_last_admin_guard(store):
     assert store.update_user(second["id"], role="viewer")["role"] == "viewer"
 
 
-def test_mfa_enrollment_recovery_and_login(store):
+def test_mfa_enrollment_recovery_and_login(store, monkeypatch):
+    now = 1_700_000_000
+    monkeypatch.setattr(auth.time, "time", lambda: now)
     admin = _admin(store)
     assert admin["mfa_enabled"] is False
     assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "ok"
     secret = store.start_mfa_setup(admin["id"])
     assert secret and store.get_user(admin["id"])["mfa_enabled"] is False
     assert store.verify_mfa_setup(admin["id"], "bad") is None
-    codes = store.verify_mfa_setup(admin["id"], totp_code(secret))
+    setup_code = totp_code(secret, timestamp=now)
+    codes = store.verify_mfa_setup(admin["id"], setup_code)
     assert codes and len(codes) == 8
     assert store.get_user(admin["id"])["mfa_enabled"] is True
     with pytest.raises(ValueError):
         store.start_mfa_setup(admin["id"])
     with pytest.raises(ValueError):
-        store.verify_mfa_setup(admin["id"], totp_code(secret))
+        store.verify_mfa_setup(admin["id"], totp_code(secret, timestamp=now))
 
     assert store.authenticate("admin", "CorrectHorseBatteryStaple!")["reason"] == "mfa_required"
     invalid = store.authenticate("admin", "CorrectHorseBatteryStaple!", "bad")
     assert invalid["reason"] == "mfa_invalid"
-    ok = store.authenticate("admin", "CorrectHorseBatteryStaple!", totp_code(secret))
+    replayed_setup = store.authenticate("admin", "CorrectHorseBatteryStaple!", setup_code)
+    assert replayed_setup["reason"] == "mfa_invalid"
+    now += 30
+    login_code = totp_code(secret, timestamp=now)
+    ok = store.authenticate("admin", "CorrectHorseBatteryStaple!", login_code)
     assert ok["user"]["id"] == admin["id"]
+    replayed = store.authenticate("admin", "CorrectHorseBatteryStaple!", login_code)
+    assert replayed["reason"] == "mfa_invalid"
     recovery = store.authenticate("admin", "CorrectHorseBatteryStaple!", codes[0])
     assert recovery["user"]["id"] == admin["id"]
     reused = store.authenticate("admin", "CorrectHorseBatteryStaple!", codes[0])

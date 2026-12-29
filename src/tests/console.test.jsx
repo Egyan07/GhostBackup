@@ -194,6 +194,7 @@ beforeEach(() => {
   apiMocks.mfaSetup.mockResolvedValue({
     secret: "JBSWY3DPEHPK3PXP",
     otpauth_uri: "otpauth://totp/GhostBackup:admin?secret=JBSWY3DPEHPK3PXP",
+    qr_data_uri: "data:image/svg+xml;base64,PHN2Zy8+",
   });
   apiMocks.mfaVerify.mockResolvedValue({
     mfa_enabled: true,
@@ -317,6 +318,7 @@ describe("console first-run setup and login", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     await screen.findByRole("heading", { name: "Set up authenticator MFA" });
+    await screen.findByRole("img", { name: "QR code for authenticator setup" });
     await screen.findByText("JBSWY3DPEHPK3PXP");
     fireEvent.change(screen.getByLabelText("6-digit code"), {
       target: { value: "123456" },
@@ -514,6 +516,7 @@ describe("console admin pages", () => {
     const nav = screen.getByRole("navigation", { name: "Console sections" });
     fireEvent.click(within(nav).getByRole("button", { name: "Security" }));
     await screen.findByRole("heading", { name: "Multi-factor authentication" });
+    await screen.findByRole("img", { name: "QR code for authenticator setup" });
     await screen.findByText("JBSWY3DPEHPK3PXP");
     fireEvent.change(screen.getByLabelText("6-digit code"), {
       target: { value: "123456" },

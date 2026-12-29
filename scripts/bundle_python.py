@@ -17,7 +17,7 @@ RUNTIME_TAG = "20261215"
 PYTHON_VERSION = "3.12.16"
 CHECK_IMPORTS = (
     "fastapi, uvicorn, cryptography, pydantic, yaml, xxhash, psutil, "
-    "watchdog, slowapi, keyring, sqlalchemy, alembic, psycopg, ghostbackup_storage"
+    "watchdog, slowapi, keyring, sqlalchemy, alembic, psycopg, qrcode, ghostbackup_storage"
 )
 
 

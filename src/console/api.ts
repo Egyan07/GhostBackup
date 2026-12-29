@@ -33,6 +33,7 @@ export interface LoginChallenge {
 export interface MfaSetup {
   secret: string;
   otpauth_uri: string;
+  qr_data_uri: string;
 }
 
 export interface AgentView {

@@ -178,7 +178,7 @@ GhostBackup can copy encrypted chunks and files to S3-compatible storage such as
 
 The central console is a separate FastAPI and PostgreSQL web app. Backup PCs send it summary heartbeats, and it shows agent health, last runs, open alerts, an audit log and an email outbox. It has Admin, Operator and Viewer roles. Heartbeats carry status only, not file names or content. The console does not copy files or start remote runs.
 
-Admin accounts must set up authenticator-app MFA (TOTP) before they can use the console. Operators and Viewers can enable it from **Security**. Setup shows eight single-use recovery codes once. An admin can reset MFA for another user; that user must set it up again at next sign-in.
+Admin accounts must set up authenticator-app MFA (TOTP) before they can use the console. Operators and Viewers can enable it from **Security**. Setup shows a QR code, the setup key and eight single-use recovery codes once. Each TOTP code works once; a replayed code is rejected. An admin can reset MFA for another user; that user must set it up again at next sign-in.
 
 Optional OpenID Connect SSO adds a **Sign in with Google** or **Sign in with Microsoft** button. It works with any OIDC provider: Google, Microsoft Entra ID, Keycloak and Authentik. Configure `oidc_issuer`, `oidc_client_id`, `oidc_client_secret` and `oidc_allowed_domains` in `console.yaml` or the matching environment variables. SSO creates Viewer accounts for approved email domains; an admin promotes them. SSO accounts sign in through the provider, not with a local password or console TOTP. Local email/password login and the local admin stay available as break-glass.
 

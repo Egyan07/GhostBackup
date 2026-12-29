@@ -1,6 +1,7 @@
 """Tests for the central console API (production hardening, roles, agents, SMTP)."""
 
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -216,6 +217,7 @@ def test_admin_must_enroll_mfa_before_using_console(app):
         assert setup.status_code == 200, setup.text
         secret = setup.json()["secret"]
         assert setup.json()["otpauth_uri"].startswith("otpauth://totp/")
+        assert setup.json()["qr_data_uri"].startswith("data:image/svg+xml;base64,")
         bad = c.post("/api/auth/mfa/verify", headers=headers, json={"code": "000000"})
         assert bad.status_code == 400
         verified = c.post(
@@ -256,13 +258,20 @@ def test_mfa_login_challenge_and_recovery_codes(client):
     assert wrong.status_code == 401
     assert wrong.json()["detail"] == "Invalid authentication code."
 
+    login_code = totp_code(secret, timestamp=time.time() + 30)
     good = client.post(
         "/api/auth/login",
-        json={"username": "oper", "password": ADMIN_PASSWORD, "code": totp_code(secret)},
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": login_code},
     )
     assert good.status_code == 200, good.text
     assert good.json()["token"]
     assert good.json()["user"]["mfa_enabled"] is True
+    replayed = client.post(
+        "/api/auth/login",
+        json={"username": "oper", "password": ADMIN_PASSWORD, "code": login_code},
+    )
+    assert replayed.status_code == 401
+    assert replayed.json()["detail"] == "Invalid authentication code."
 
     recovery = client.post(
         "/api/auth/login",

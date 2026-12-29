@@ -35,6 +35,7 @@ from auth import (
     normalize_enrollment_code,
     role_at_least,
     totp_provisioning_uri,
+    totp_qr_data_uri,
     validate_password,
     validate_role,
 )
@@ -814,6 +815,7 @@ def create_app(
         return {
             "secret": secret,
             "otpauth_uri": totp_provisioning_uri(secret, user["username"]),
+            "qr_data_uri": totp_qr_data_uri(secret, user["username"]),
         }
 
     @app.post("/api/auth/mfa/verify")

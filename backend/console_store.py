@@ -25,9 +25,9 @@ from auth import (
     hash_token,
     new_recovery_codes,
     normalize_recovery_code,
+    totp_matching_counter,
     validate_role,
     verify_password,
-    verify_totp,
 )
 from console_models import (
     Agent,
@@ -476,8 +476,13 @@ class ConsoleStore:
 
     def _verify_mfa_code(self, user: ConsoleUser, code: str) -> bool:
         secret = self._decrypt_text(user.totp_secret)
-        if secret and verify_totp(secret, code):
-            return True
+        if secret:
+            counter = totp_matching_counter(secret, code)
+            if counter is not None:
+                if user.totp_last_counter is not None and counter <= user.totp_last_counter:
+                    return False
+                user.totp_last_counter = counter
+                return True
         normalized = normalize_recovery_code(code)
         if not normalized:
             return False
@@ -545,6 +550,7 @@ class ConsoleStore:
             user.totp_secret = self._encrypt_text(secret)
             user.totp_enabled = False
             user.totp_recovery_codes = None
+            user.totp_last_counter = None
             session.commit()
             return secret
 
@@ -558,10 +564,12 @@ class ConsoleStore:
             if user.totp_enabled:
                 raise ValueError("MFA is already enabled.")
             secret = self._decrypt_text(user.totp_secret)
-            if not secret or not verify_totp(secret, code):
+            counter = totp_matching_counter(secret, code) if secret else None
+            if counter is None:
                 return None
             codes = new_recovery_codes()
             user.totp_enabled = True
+            user.totp_last_counter = counter
             user.totp_recovery_codes = json.dumps(
                 [hash_token(normalize_recovery_code(item)) for item in codes]
             )
@@ -576,6 +584,7 @@ class ConsoleStore:
             user.totp_secret = None
             user.totp_enabled = False
             user.totp_recovery_codes = None
+            user.totp_last_counter = None
             user.failed_login_count = 0
             user.locked_until = None
             session.execute(delete(ConsoleSession).where(ConsoleSession.user_id == user.id))

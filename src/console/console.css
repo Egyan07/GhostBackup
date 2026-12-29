@@ -68,6 +68,15 @@ h2 {
   font-size: 12px;
 }
 
+.gb-qr {
+  width: 180px;
+  height: 180px;
+  background: #fff;
+  border: 1px solid var(--gb-border);
+  border-radius: 8px;
+  padding: 8px;
+}
+
 .gb-strong {
   font-weight: 600;
 }

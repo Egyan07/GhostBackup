@@ -9,11 +9,15 @@ import base64
 import binascii
 import hashlib
 import hmac
+import io
 import re
 import secrets
 import time
 from typing import Optional
 from urllib.parse import quote
+
+import qrcode
+import qrcode.image.svg
 
 PASSWORD_MIN_LENGTH = 12
 _ROLES = ("admin", "operator", "viewer")
@@ -116,25 +120,35 @@ def totp_code(secret: str, timestamp: Optional[int] = None) -> str:
     return _totp_code_at_counter(secret, now // TOTP_PERIOD)
 
 
+def totp_matching_counter(
+    secret: str,
+    code: str,
+    timestamp: Optional[int] = None,
+    window: int = 1,
+) -> Optional[int]:
+    cleaned = re.sub(r"\s+", "", str(code or ""))
+    if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
+        return None
+    try:
+        now = int(time.time() if timestamp is None else timestamp)
+        counter = now // TOTP_PERIOD
+        for offset in range(-window, window + 1):
+            expected_counter = counter + offset
+            expected = _totp_code_at_counter(secret, expected_counter)
+            if hmac.compare_digest(cleaned, expected):
+                return expected_counter
+    except (ValueError, TypeError, binascii.Error):
+        return None
+    return None
+
+
 def verify_totp(
     secret: str,
     code: str,
     timestamp: Optional[int] = None,
     window: int = 1,
 ) -> bool:
-    cleaned = re.sub(r"\s+", "", str(code or ""))
-    if len(cleaned) != TOTP_DIGITS or not cleaned.isdigit():
-        return False
-    try:
-        now = int(time.time() if timestamp is None else timestamp)
-        counter = now // TOTP_PERIOD
-        for offset in range(-window, window + 1):
-            expected = _totp_code_at_counter(secret, counter + offset)
-            if hmac.compare_digest(cleaned, expected):
-                return True
-    except (ValueError, TypeError, binascii.Error):
-        return False
-    return False
+    return totp_matching_counter(secret, code, timestamp, window) is not None
 
 
 def totp_provisioning_uri(secret: str, username: str, issuer: str = "GhostBackup") -> str:
@@ -143,6 +157,16 @@ def totp_provisioning_uri(secret: str, username: str, issuer: str = "GhostBackup
         f"otpauth://totp/{label}?secret={secret}&issuer={quote(issuer, safe='')}"
         f"&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_PERIOD}"
     )
+
+
+def totp_qr_data_uri(secret: str, username: str, issuer: str = "GhostBackup") -> str:
+    image = qrcode.make(
+        totp_provisioning_uri(secret, username, issuer),
+        image_factory=qrcode.image.svg.SvgPathImage,
+    )
+    buffer = io.BytesIO()
+    image.save(buffer)
+    return "data:image/svg+xml;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def new_recovery_codes(count: int = 8) -> list[str]:
