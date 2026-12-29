@@ -657,7 +657,7 @@ def test_agent_enroll_and_heartbeat(monkeypatch):
         console_agent.enroll_agent(None, None, "https://c", "PC1", "")
 
     monkeypatch.setattr(console_agent.ConfigManager, "save_secret", staticmethod(lambda key, value: False))
-    with pytest.raises(console_agent.ConsoleAgentError, match="Credential Manager"):
+    with pytest.raises(console_agent.ConsoleAgentError, match="credential store"):
         console_agent.enroll_agent(None, None, "https://c", "PC1", "CODE")
 
     # Heartbeat success, error, missing token, and status shape.

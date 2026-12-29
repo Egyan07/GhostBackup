@@ -521,7 +521,7 @@ export default function BackupConfig() {
                     onChange={(e) => setSmbPrimaryPassword(e.target.value)}
                     placeholder={
                       cfg.has_smb_primary_password
-                        ? "Saved in Credential Manager (leave blank to keep)"
+                        ? "Saved in credential store (leave blank to keep)"
                         : "Share password"
                     }
                     autoComplete="new-password"
@@ -560,7 +560,7 @@ export default function BackupConfig() {
                     onChange={(e) => setSmbSecondaryPassword(e.target.value)}
                     placeholder={
                       cfg.has_smb_secondary_password
-                        ? "Saved in Credential Manager (leave blank to keep)"
+                        ? "Saved in credential store (leave blank to keep)"
                         : "Share password"
                     }
                     autoComplete="new-password"
@@ -578,8 +578,9 @@ export default function BackupConfig() {
               </div>
             )}
             <div className="text-xs text-tertiary">
-              Leave the login blank to use the current Windows user. Passwords are stored in Windows
-              Credential Manager. SMB targets need encryption enabled.
+              Leave the login blank to use the current OS user or an existing mount. Passwords are
+              stored in the system credential store (Credential Manager or Keychain). SMB targets
+              need encryption enabled.
             </div>
             {targetMessage && (
               <div className="text-xs mt-8" role="status">

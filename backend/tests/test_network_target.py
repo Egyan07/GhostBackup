@@ -28,7 +28,7 @@ import config as config_module
 @pytest.fixture(autouse=True)
 def _assume_windows_for_unc_tests(monkeypatch):
     if sys.platform != "win32":
-        monkeypatch.setattr(config_module, "_is_windows", lambda: True)
+        monkeypatch.setattr(config_module, "_supports_smb", lambda: True)
 
 
 class TestUncPaths:
@@ -107,10 +107,56 @@ class TestSmbConnect:
         with pytest.raises(NetworkTargetError, match="1219"):
             smb_connect("\\\\server\\share", "alice", "secret")
 
-    def test_non_windows_rejects_saved_credentials(self, monkeypatch):
+    def test_non_supported_platform_rejects_saved_credentials(self, monkeypatch):
         monkeypatch.setattr(network_target, "IS_WINDOWS", False)
-        with pytest.raises(NetworkTargetError, match="Windows only"):
+        monkeypatch.setattr(network_target, "IS_MAC", False)
+        with pytest.raises(NetworkTargetError, match="Windows and macOS only"):
             smb_connect("\\\\server\\share", "alice", "secret")
+
+    def test_macos_mounts_with_saved_credentials(self, monkeypatch):
+        monkeypatch.setattr(network_target, "IS_WINDOWS", False)
+        monkeypatch.setattr(network_target, "IS_MAC", True)
+        monkeypatch.setattr(network_target, "_MAC_MOUNTS", {})
+
+        def fake_mount(root, user, pw):
+            network_target._MAC_MOUNTS[root] = "/Volumes/Backup"
+
+        monkeypatch.setattr(network_target, "_mac_mount_share", fake_mount)
+        smb_connect("//server/Backup/folder", "alice", "secret")
+        assert network_target._MAC_MOUNTS["\\\\server\\Backup"] == "/Volumes/Backup"
+        assert (
+            network_target.local_target_path("//server/Backup/folder")
+            == "/Volumes/Backup/folder"
+        )
+
+    def test_macos_mount_passes_password_in_environment(self, monkeypatch):
+        monkeypatch.setattr(network_target, "IS_WINDOWS", False)
+        monkeypatch.setattr(network_target, "IS_MAC", True)
+        monkeypatch.setattr(network_target, "_MAC_MOUNTS", {})
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured.update(command=command, **kwargs)
+            return MagicMock(returncode=0, stdout="/Volumes/Backup/\n", stderr="")
+
+        monkeypatch.setattr(network_target.subprocess, "run", fake_run)
+        network_target._mac_mount_share("\\\\server\\Backup", "alice", "s3cr\"et")
+        assert captured["command"] == ["/usr/bin/osascript", "-"]
+        assert "s3cr" not in captured["input"]
+        assert captured["env"]["GHOSTBACKUP_MAC_SMB_PASSWORD"] == "s3cr\"et"
+        assert "with password smbPassword" in captured["input"]
+        assert network_target.local_target_path("//server/Backup/Sub") == "/Volumes/Backup/Sub"
+
+    def test_macos_maps_unmounted_share_to_volume_or_errors(self, monkeypatch):
+        monkeypatch.setattr(network_target, "IS_WINDOWS", False)
+        monkeypatch.setattr(network_target, "IS_MAC", True)
+        monkeypatch.setattr(network_target, "_MAC_MOUNTS", {})
+        monkeypatch.setattr(network_target.os.path, "isdir", lambda _path: True)
+        assert network_target.local_target_path("//server/Share/Folder") == "/Volumes/Share/Folder"
+        monkeypatch.setattr(network_target.os.path, "isdir", lambda _path: False)
+        with pytest.raises(NetworkTargetError, match="not mounted"):
+            network_target.local_target_path("//server/Share/Folder")
+        assert network_target.local_target_path("C:/local") == "C:/local"
 
     def test_probe_target_writable(self, tmp_path):
         probe_target_writable(str(tmp_path))
@@ -124,6 +170,15 @@ class TestSmbConnect:
 
 
 class TestNetworkSyncer:
+    def test_get_ssd_status_uses_mapped_macos_mount(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(syncer, "smb_connect", lambda *a: None)
+        monkeypatch.setattr(syncer, "local_target_path", lambda _path: str(tmp_path))
+        status = get_ssd_status("\\\\server\\share\\backup", "alice", "secret")
+        assert status["status"] == "ok"
+        assert status["network"] is True
+        assert status["fs_type"] == "smb"
+        assert status["path"] == "\\\\server\\share\\backup"
+
     def test_get_ssd_status_reports_connection_error(self, monkeypatch):
         def fail(*_args):
             raise NetworkTargetError("SMB login failed")
@@ -191,10 +246,10 @@ class TestConfigNetworkTarget:
             cfg.update({"secondary_ssd_path": "\\\\server\\share\\Backup2"})
         cfg.update({"ssd_path": "D:\\Backup"})
 
-    def test_rejects_unc_targets_on_non_windows(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(config_module, "_is_windows", lambda: False)
+    def test_rejects_unc_targets_on_unsupported_platform(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config_module, "_supports_smb", lambda: False)
         cfg = self._config(tmp_path)
-        with pytest.raises(ValueError, match="Windows only"):
+        with pytest.raises(ValueError, match="Windows and macOS only"):
             cfg.update({"ssd_path": "\\\\server\\share\\Backup"})
         config_path = tmp_path / "loaded-on-linux.yaml"
         config_path.write_text(

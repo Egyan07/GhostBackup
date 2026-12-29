@@ -30,7 +30,17 @@ chmod +x GhostBackup-*.AppImage
 sudo apt install ./GhostBackup-*.deb
 ```
 
-On Linux, GhostBackup stores its data in `~/.config/ghostbackup`. The first launch creates the encryption key and shows a dialog. Save the key separately before you continue. SMB shares, VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+On Linux, GhostBackup stores its data in `~/.config/ghostbackup`. The first launch creates the encryption key and shows a dialog. Save the key separately before you continue. SMB shares are not supported on Linux. VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+
+## Installed macOS app
+
+The Apple Silicon (`arm64`) and Intel (`x64`) DMG packages include Python and all backend packages. You do not need to install Python, Node.js or Rust.
+
+1. Download `GhostBackup-<version>-arm64.dmg` for Apple Silicon or `GhostBackup-<version>-x64.dmg` for Intel from the [releases page](https://github.com/Egyan07/GhostBackup/releases). Check **Apple menu → About This Mac** if you are not sure which one you need: Apple M chips use `arm64`; Intel Macs use `x64`.
+2. Open the DMG and drag GhostBackup to Applications.
+3. The build is unsigned. The first time, right-click (or Control-click) GhostBackup in Applications and choose **Open**, then **Open** again. You can also use **System Settings → Privacy & Security → Open Anyway**.
+
+On macOS, GhostBackup stores its data in `~/Library/Application Support/GhostBackup`. The first launch creates the encryption key and shows a dialog. Save the key separately before you continue. Local drives, S3-compatible cloud storage and SMB shares work on macOS. VSS snapshots, full disk images and Windows PE recovery media are Windows only. Use **Start at Login** in the menu bar menu to start the desktop app at login. For background-only mode, see the launchd example in [README.md](README.md).
 
 The source build steps below are for developers. The optional features, maintenance, tests and key rotation sections apply to both.
 

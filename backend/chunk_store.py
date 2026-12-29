@@ -16,6 +16,8 @@ import threading
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from network_target import NetworkTargetError, local_target_path
+
 logger = logging.getLogger("chunk_store")
 
 CHUNK_DIR = Path(".ghostbackup") / "chunks"
@@ -332,10 +334,16 @@ class ChunkStore:
         roots: list[Path] = []
         ssd = getattr(self._config, "ssd_path", "")
         if isinstance(ssd, str) and ssd:
-            roots.append(Path(ssd))
+            try:
+                roots.append(Path(local_target_path(ssd)))
+            except NetworkTargetError as exc:
+                raise RuntimeError(str(exc)) from exc
         secondary = getattr(self._config, "secondary_ssd_path", "")
         if isinstance(secondary, str) and secondary:
-            roots.append(Path(secondary))
+            try:
+                roots.append(Path(local_target_path(secondary)))
+            except NetworkTargetError as exc:
+                raise RuntimeError(str(exc)) from exc
         return roots
 
     def _primary_root(self) -> Path:

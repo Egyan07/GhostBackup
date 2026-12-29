@@ -16,6 +16,7 @@ from typing import Any, Optional
 
 from chunk_store import storage_available
 from config import CANARY_FILENAME, ConfigManager
+from network_target import NetworkTargetError, local_target_path
 from snapshots import read_manifest_snapshot, write_manifest_snapshot
 from utils import fmt_bytes
 
@@ -356,7 +357,10 @@ def copy_to_offline(cfg: Any, manifest: Any, eject: Optional[bool] = None) -> di
     ssd_value = _cfg_str(cfg, "ssd_path")
     if not ssd_value:
         raise RuntimeError("Backup SSD path is not configured")
-    ssd_root = Path(ssd_value)
+    try:
+        ssd_root = Path(local_target_path(ssd_value))
+    except NetworkTargetError as exc:
+        raise RuntimeError(str(exc)) from exc
     if not ssd_root.is_dir():
         raise RuntimeError(f"Backup store folder not found: {ssd_value}")
 

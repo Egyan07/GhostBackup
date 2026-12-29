@@ -5,11 +5,11 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/Egyan07/GhostBackup/ci.yml?label=CI)](https://github.com/Egyan07/GhostBackup/actions)
 [![License](https://img.shields.io/github/license/Egyan07/GhostBackup)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Egyan07/GhostBackup)](https://github.com/Egyan07/GhostBackup/releases)
-[![Total tests](https://img.shields.io/badge/total%20tests-1279-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
+[![Total tests](https://img.shields.io/badge/total%20tests-1378-brightgreen)](https://github.com/Egyan07/GhostBackup/actions)
 
-GhostBackup is an encrypted backup app for Windows and Linux. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
+GhostBackup is an encrypted backup app for Windows, Linux and macOS. It keeps copies of the folders your business cannot lose on local drives and in cloud storage. It guards those copies against ransomware and helps you get back to work after a lost file, a failed disk or a stolen laptop.
 
-It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11 and on Linux (AppImage and deb packages).
+It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11, on Linux (AppImage and deb packages) and on macOS (Intel and Apple Silicon DMG packages).
 
 ## What it does
 
@@ -40,9 +40,11 @@ It was built for a small accounting firm in the UK that must keep seven years of
 
 **Installer.** Download `GhostBackup_Setup.exe` from the [releases page](https://github.com/Egyan07/GhostBackup/releases) and run it. It adds desktop and Start menu shortcuts. The installer includes its own Python runtime, so you do not need to install Python or packages. Your settings, database, reports and `.env.local` live in `%APPDATA%\ghostbackup`.
 
-**Linux packages.** Download `GhostBackup-*.AppImage` or `GhostBackup-*.deb` from the [releases page](https://github.com/Egyan07/GhostBackup/releases). Make the AppImage executable with `chmod +x` and run it, or install the deb with `sudo apt install ./GhostBackup-*.deb`. The packages include their own Python runtime. Linux supports local drives and S3-compatible cloud storage; SMB shares, VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+**Linux packages.** Download `GhostBackup-*.AppImage` or `GhostBackup-*.deb` from the [releases page](https://github.com/Egyan07/GhostBackup/releases). Make the AppImage executable with `chmod +x` and run it, or install the deb with `sudo apt install ./GhostBackup-*.deb`. The packages include their own Python runtime. Linux supports local drives and S3-compatible cloud storage. SMB shares work on Windows and macOS only. VSS snapshots, full disk images and Windows PE recovery media are Windows only.
 
-**From source.** You need Windows 10 or 11 or Linux, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
+**macOS packages.** Download `GhostBackup-<version>-arm64.dmg` for Apple Silicon or `GhostBackup-<version>-x64.dmg` for Intel from the [releases page](https://github.com/Egyan07/GhostBackup/releases). Open the DMG and drag GhostBackup to Applications. The packages include their own Python runtime. The builds are unsigned, so the first time you open the app, right-click GhostBackup in Applications and choose **Open**, then **Open** again. You can also use **System Settings → Privacy & Security → Open Anyway**. Data lives in `~/Library/Application Support/GhostBackup`. macOS supports local drives, S3-compatible cloud storage and SMB shares. VSS snapshots, full disk images and Windows PE recovery media are Windows only.
+
+**From source.** You need Windows 10 or 11, Linux or macOS, Python 3.10 or newer, Node.js 22 or newer, Rust from [rustup.rs](https://rustup.rs), and an SSD with room for the backups. Rust builds the VSS service, storage engine, imaging helper and recovery tool. Without Rust the app still runs, but open-file snapshots, deduplication, full images and recovery media are off.
 
 On Windows:
 
@@ -129,6 +131,8 @@ systemctl --user enable --now ghostbackup.service
 journalctl --user -u ghostbackup.service -f
 ```
 
+On macOS, run the same command with a launchd LaunchAgent in `~/Library/LaunchAgents/com.ghostbackup.service.plist`. Use the bundled Python at `/Applications/GhostBackup.app/Contents/Resources/python/bin/python3`, the backend script at `/Applications/GhostBackup.app/Contents/Resources/backend/service_runner.py run`, and set `GHOSTBACKUP_CONFIG` to your config file. Load it with `launchctl load ~/Library/LaunchAgents/com.ghostbackup.service.plist`. The desktop app also has a **Start at Login** toggle in its menu bar menu.
+
 On Windows, start the per-user daemon at login with Task Scheduler or `schtasks`:
 
 ```bat
@@ -166,7 +170,7 @@ The weekly integrity check runs on its own. You can run it now with **Verify Int
 
 ## Cloud copies
 
-GhostBackup can copy encrypted chunks and files to S3-compatible storage such as Backblaze B2, Cloudflare R2, Wasabi, AWS S3 or MinIO. Set it up in **Backup Config > Offsite cloud backup**. Encryption must be on. The secret key is stored in Windows Credential Manager.
+GhostBackup can copy encrypted chunks and files to S3-compatible storage such as Backblaze B2, Cloudflare R2, Wasabi, AWS S3 or MinIO. Set it up in **Backup Config > Offsite cloud backup**. Encryption must be on. The secret key is stored in the system credential store (Windows Credential Manager or macOS Keychain).
 
 `cloud.lock_days` (30 by default) stops cloud sync from deleting cloud objects newer than that window. For true immutability, set an Object Lock or retention rule on your bucket at the provider. The app does not control provider-side Object Lock.
 
@@ -188,13 +192,13 @@ The app gives you the tools for a retention policy. It is not a compliance certi
 
 ## Configuration
 
-For a source install, `backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. For the installed app the same file is in `%APPDATA%\ghostbackup\config\config.yaml`. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
+For a source install, `backend/config/config.yaml` holds the paths, schedules, retention values, watcher timings and the `cloud`, `security`, `offline`, `console` and `smtp` blocks. For the installed app the same file is in `%APPDATA%\ghostbackup\config\config.yaml` on Windows, `~/.config/ghostbackup/config/config.yaml` on Linux or `~/Library/Application Support/GhostBackup/config/config.yaml` on macOS. `backend/config/config.yaml.example` documents every key with its default value. The console has its own settings in `console.env.example` and `backend/config/console.yaml.example`.
 
-The primary and secondary target fields accept a local drive or a Windows SMB UNC path such as `\\server\share\Backup`. Leave the SMB login blank to use the current Windows user, or save an optional username and password in Windows Credential Manager from the Backup settings page. SMB targets need encryption enabled.
+The primary and secondary target fields accept a local drive or an SMB UNC path such as `\\server\share\Backup` on Windows and macOS. Leave the SMB login blank to use the current OS user or an existing Finder mount, or save an optional username and password in the system credential store (Windows Credential Manager or macOS Keychain) from the Backup settings page. On macOS, saved credentials mount the share under `/Volumes`. SMB targets need encryption enabled.
 
 | Variable | When it is needed | What it holds |
 |---|---|---|
-| `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in Windows Credential Manager with a `.env.local` fallback |
+| `GHOSTBACKUP_ENCRYPTION_KEY` | When encryption is on | AES-256 key, kept in the system credential store with a `.env.local` fallback |
 | `GHOSTBACKUP_HKDF_SALT` | Recommended | Salt for key derivation, unique per installation |
 | `GHOSTBACKUP_SMTP_PASSWORD` | When email is on | SMTP password. Gmail needs an App Password. |
 | `GHOSTBACKUP_CLOUD_ACCESS_KEY_ID` | When cloud sync is on | S3 access key ID |
@@ -212,12 +216,12 @@ There has been no outside security audit. The local API has no TLS because it ne
 
 Known limits:
 
-- Windows and Linux are supported. macOS is not supported yet.
-- Local drives and S3-compatible cloud storage work on Windows and Linux. SMB network shares are supported on Windows only; other network shares such as NFS are not supported.
+- Windows, Linux and macOS are supported. macOS builds are unsigned Intel (x64) and Apple Silicon (arm64) packages.
+- Local drives and S3-compatible cloud storage work on all three platforms. SMB network shares are supported on Windows and macOS; other network shares such as NFS are not supported.
 - Open-file snapshots need the GhostBackupVSS service. Without it, a locked file is retried once and skipped if it stays locked.
 - Deduplication and compression need the Rust storage engine. Full images need the imaging helper. Recovery media need the recovery tool, the Windows ADK and the WinPE add-on. VSS snapshots, full disk images and recovery media are Windows only.
 - One desktop user per PC. The central console has no remote control or multi-tenant support. Admin accounts require TOTP MFA; Operators and Viewers can enable it. Optional OIDC SSO works with approved email domains and creates Viewer accounts.
-- The watcher runs while the app is open. Background service mode has no local HTTP API and does not reload config edits until it restarts. Linux has no automatic login startup entry; use the systemd user unit example. The Windows startup entry is Windows only.
+- The watcher runs while the app is open. Background service mode has no local HTTP API and does not reload config edits until it restarts. Linux has no automatic login startup entry; use the systemd user unit example. Windows and macOS have a startup toggle in the app menu; use the launchd or systemd example for background-only mode.
 - File size tested up to 1 TB with a sparse file (small data extents). Also tested with a 56 GB compressible file and a 1 GiB mixed-data file (50% random, 30% zeros, 20% text). Dense 500 GB or 1 TB files and mixed real-world libraries have not been tested yet.
 - If the encryption key is lost from every location, the data is gone. There is no recovery path by design.
 
@@ -231,13 +235,13 @@ npm install --legacy-peer-deps
 npm run dev          # Vite on port 3000 plus Electron
 ```
 
-On Linux, build the AppImage and deb packages with `python scripts/bundle_python.py && npm run build && npx electron-builder --linux --publish never`.
+On Linux, build the AppImage and deb packages with `python scripts/bundle_python.py && npm run build && npx electron-builder --linux --publish never`. On macOS, use `python scripts/bundle_python.py && npm run build && npx electron-builder --mac --x64 --publish never` (or `--arm64` for Apple Silicon).
 
 | Check | Command |
 |---|---|
-| Backend tests (852) | `pytest backend/tests -v` |
+| Backend tests (856) | `pytest backend/tests -v` |
 | Frontend tests (353) | `npm run test:frontend` |
-| Electron tests (133) | `npm run test:electron` |
+| Electron tests (134) | `npm run test:electron` |
 | Rust tests (35) | `cargo test --manifest-path vss-service/Cargo.toml` (same for `imaging-helper` and `recovery-tool`) |
 | Console UI build | `npm run build:console` |
 | Coverage | `npm run test:coverage` |
@@ -245,7 +249,7 @@ On Linux, build the AppImage and deb packages with `python scripts/bundle_python
 | Lint | `npm run lint` |
 | Formatting | `npm run format:check` |
 
-CI runs these checks on Ubuntu, plus Electron tests, a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. A Windows job runs the sparse-file, real local SMB-share and 1 GiB mixed-data checks. Linux and Windows packaging jobs run the packaged app smoke test and an encrypted backup, verify and restore through the packaged backend; tagged builds attach the Linux AppImage and deb to the release.
+CI runs these checks on Ubuntu, plus Electron tests, a mypy pass, an OpenAPI schema check and a dependency audit for the packages that ship. A Windows job runs the sparse-file, real local SMB-share and 1 GiB mixed-data checks. Linux, macOS (Intel and Apple Silicon) and Windows packaging jobs run the packaged app smoke test and an encrypted backup, verify and restore through the packaged backend; tagged builds attach the Linux AppImage and deb, and the macOS DMG and zip files, to the release.
 
 For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 500 GiB on `D:\GhostBackupTest`. Add `--size-gb 1024` for 1 TiB, `--size-mb 1024` for a quick run, or `--keep` to keep the test files.
 
@@ -345,7 +349,7 @@ The desktop backend has 61 endpoints. Everything except `/health` needs the API 
 - [SECURITY.md](SECURITY.md) threat model and reporting
 - [CHANGELOG.md](CHANGELOG.md) release history
 
-Contributions are welcome. macOS support and multi-tenant support are open items.
+Contributions are welcome. Multi-tenant support is an open item.
 
 ## License
 

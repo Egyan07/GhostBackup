@@ -58,7 +58,12 @@ from ransomware import (
     security_status,
 )
 from reporter import Reporter, AlertLevel, build_health_report_html
-from network_target import is_unc_path, probe_target_writable
+from network_target import (
+    NetworkTargetError,
+    is_unc_path,
+    local_target_path,
+    probe_target_writable,
+)
 from service_state import is_service_running
 from scheduler import BackupScheduler, run_verification
 from syncer import LocalSyncer, get_ssd_status, restore_rel_path
@@ -1880,7 +1885,11 @@ async def _backup_manifest_to_ssd(
     if not cfg.ssd_path:
         return
     try:
-        dest_dir = Path(cfg.ssd_path) / ".ghostbackup"
+        try:
+            ssd_root = local_target_path(cfg.ssd_path)
+        except NetworkTargetError:
+            return
+        dest_dir = Path(ssd_root) / ".ghostbackup"
         dest_dir.mkdir(parents=True, exist_ok=True)
         # Timestamped consistent snapshot for rotation
         ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
@@ -2124,7 +2133,7 @@ async def update_cloud_settings(
         if not saved:
             raise HTTPException(
                 400,
-                "Could not save the cloud secret in Windows Credential Manager. "
+                "Could not save the cloud secret in the system credential store. "
                 "Set GHOSTBACKUP_CLOUD_SECRET_ACCESS_KEY instead.",
             )
     if updates:
@@ -2683,7 +2692,7 @@ async def update_config(req: ConfigUpdateRequest,
             raise HTTPException(
                 400,
                 f"SMB password is required for {username_key}. Save it once so it can be "
-                f"stored in Windows Credential Manager, or set {env_var}.",
+                f"stored in the system credential store, or set {env_var}.",
             )
     try:
         cfg.validate_update(updates)
@@ -2698,7 +2707,7 @@ async def update_config(req: ConfigUpdateRequest,
             if not cfg.save_secret(password_key, value):
                 raise HTTPException(
                     400,
-                    f"Could not save the SMB password in Windows Credential Manager. "
+                    f"Could not save the SMB password in the system credential store. "
                     f"Set {env_var} instead.",
                 )
     try:

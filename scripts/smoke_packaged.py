@@ -72,10 +72,24 @@ def stop_process_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
 
 
+def packaged_executable() -> Path:
+    if os.name == "nt":
+        candidates = [ROOT / "release" / "win-unpacked" / "GhostBackup.exe"]
+    elif sys.platform == "darwin":
+        candidates = [
+            ROOT / "release" / folder / "GhostBackup.app" / "Contents" / "MacOS" / "GhostBackup"
+            for folder in ("mac-arm64", "mac", "mac-universal")
+        ]
+    else:
+        candidates = [ROOT / "release" / "linux-unpacked" / "ghostbackup"]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
 def main() -> int:
-    exe_name = "GhostBackup.exe" if os.name == "nt" else "ghostbackup"
-    folder = "win-unpacked" if os.name == "nt" else "linux-unpacked"
-    exe = ROOT / "release" / folder / exe_name
+    exe = packaged_executable()
     if not exe.is_file():
         print(f"Packaged app not found at {exe}", file=sys.stderr)
         return 1
@@ -102,7 +116,7 @@ def main() -> int:
     log_file = None
     try:
         log_file = log_path.open("w", encoding="utf-8")
-        args = [str(exe)] + (["--no-sandbox"] if os.name != "nt" else [])
+        args = [str(exe)] + (["--no-sandbox"] if sys.platform.startswith("linux") else [])
         proc = subprocess.Popen(
             args,
             cwd=str(ROOT),

@@ -74,18 +74,34 @@ def runtime_paths(dev: bool) -> tuple[Path, Path]:
     if dev:
         return Path(sys.executable), ROOT / "backend" / "api.py"
     is_win = os.name == "nt"
-    folder = "win-unpacked" if is_win else "linux-unpacked"
-    resources = ROOT / "release" / folder / "resources"
     if is_win:
-        python_exe = resources / "python" / "python.exe"
+        resources_candidates = [ROOT / "release" / "win-unpacked" / "resources"]
+    elif sys.platform == "darwin":
+        resources_candidates = [
+            ROOT / "release" / folder / "GhostBackup.app" / "Contents" / "Resources"
+            for folder in ("mac-arm64", "mac", "mac-universal")
+        ]
     else:
-        python_exe = resources / "python" / "bin" / "python3"
+        resources_candidates = [ROOT / "release" / "linux-unpacked" / "resources"]
+    for resources in resources_candidates:
+        python_exe = (
+            resources / "python" / "python.exe"
+            if is_win
+            else resources / "python" / "bin" / "python3"
+        )
+        api_script = resources / "backend" / "api.py"
+        if python_exe.is_file() and api_script.is_file():
+            return python_exe, api_script
+    resources = resources_candidates[0]
+    python_exe = (
+        resources / "python" / "python.exe"
+        if is_win
+        else resources / "python" / "bin" / "python3"
+    )
     api_script = resources / "backend" / "api.py"
     if not python_exe.is_file():
         raise FileNotFoundError(f"Packaged Python runtime not found at {python_exe}")
-    if not api_script.is_file():
-        raise FileNotFoundError(f"Packaged backend not found at {api_script}")
-    return python_exe, api_script
+    raise FileNotFoundError(f"Packaged backend not found at {api_script}")
 
 
 def wait_for_health(

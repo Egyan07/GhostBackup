@@ -1092,9 +1092,9 @@ export default function Settings() {
           </span>
         </div>
         <div className="text-sm text-secondary mb-16 measure">
-          GhostBackup encrypts all backup files with AES-256-GCM (streaming). The key is kept in
-          Windows Credential Manager and in the key file on this PC. Keep a copy on a separate
-          device. If you lose it, your backups cannot be opened.
+          GhostBackup encrypts all backup files with AES-256-GCM (streaming). The key is kept in the
+          system credential store (Credential Manager or Keychain) and in the key file on this PC.
+          Keep a copy on a separate device. If you lose it, your backups cannot be opened.
         </div>
         {currentKey && (
           <div className="text-sm text-secondary mb-16">

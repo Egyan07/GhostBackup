@@ -44,7 +44,7 @@ from chunk_store import (
 )
 from config import CANARY_FILENAME, ConfigManager
 from manifest import ManifestDB
-from network_target import NetworkTargetError, is_unc_path, smb_connect
+from network_target import NetworkTargetError, is_unc_path, local_target_path, smb_connect
 from vss import map_to_shadow
 
 logger = logging.getLogger("syncer")
@@ -359,7 +359,18 @@ def get_ssd_status(ssd_path: str, username: str = "", password: str = "") -> dic
                 "error":  str(exc),
                 "network": True,
             }
-    p = Path(ssd_path)
+    local_path = ssd_path
+    if network:
+        try:
+            local_path = local_target_path(ssd_path)
+        except NetworkTargetError as exc:
+            return {
+                "status": "disconnected",
+                "path":   ssd_path,
+                "error":  str(exc),
+                "network": True,
+            }
+    p = Path(local_path)
     try:
         if not p.exists():
             return {
@@ -373,7 +384,7 @@ def get_ssd_status(ssd_path: str, username: str = "", password: str = "") -> dic
             }
         usage: Any
         try:
-            usage = shutil.disk_usage(ssd_path)
+            usage = shutil.disk_usage(local_path)
         except OSError:
             if not network:
                 raise
@@ -805,10 +816,16 @@ class LocalSyncer:
     def _cleanup_orphan_tmp_files(self) -> None:
         """Remove any .ghosttmp files left behind by a previous interrupted run."""
         ssd_path = self._config.ssd_path
-        if not ssd_path or not Path(ssd_path).exists():
+        if not ssd_path:
+            return
+        try:
+            local_path = local_target_path(ssd_path)
+        except NetworkTargetError:
+            return
+        if not Path(local_path).exists():
             return
         count = 0
-        for tmp in Path(ssd_path).rglob("*.ghosttmp"):
+        for tmp in Path(local_path).rglob("*.ghosttmp"):
             try:
                 tmp.unlink()
                 count += 1
@@ -1037,7 +1054,10 @@ class LocalSyncer:
         for attr in ("ssd_path", "secondary_ssd_path", "offline_path"):
             value = getattr(self._config, attr, "")
             if isinstance(value, str) and value:
-                candidates.append(Path(value))
+                try:
+                    candidates.append(Path(local_target_path(value)))
+                except NetworkTargetError as exc:
+                    raise RuntimeError(str(exc)) from exc
         if recipe_path is not None and len(candidates) > 1:
             try:
                 resolved = recipe_path.resolve()
@@ -1064,7 +1084,7 @@ class LocalSyncer:
     ) -> str:
         if not storage_available():
             raise RuntimeError("Storage engine is not available")
-        ssd_root = Path(self._config.ssd_path)
+        ssd_root = Path(local_target_path(self._config.ssd_path))
         label = file_meta["source_label"]
         rel_path = file_meta["rel_path"]
         src = Path(file_meta["original_path"])
@@ -1074,7 +1094,7 @@ class LocalSyncer:
         sec_value = getattr(self._config, "secondary_ssd_path", "")
         if isinstance(sec_value, str) and sec_value:
             secondary_dest = (
-                Path(sec_value) / _sanitise_label(label) / f"run_{run_id}" / rel_path
+                Path(local_target_path(sec_value)) / _sanitise_label(label) / f"run_{run_id}" / rel_path
             )
 
         expected_hash = str(file_meta.get("xxhash") or "")
@@ -1211,7 +1231,7 @@ class LocalSyncer:
             and not _skip_secondary
         ):
             return self._copy_file_chunked(file_meta, run_id, on_progress)
-        ssd_root = dest_root_override or Path(self._config.ssd_path)
+        ssd_root = dest_root_override or Path(local_target_path(self._config.ssd_path))
         label    = file_meta["source_label"]
         rel_path = file_meta["rel_path"]
         src      = Path(file_meta["original_path"])
@@ -1300,7 +1320,7 @@ class LocalSyncer:
                 secondary_dest = self.copy_file(
                     file_meta, run_id,
                     on_progress=None,
-                    dest_root_override=Path(self._config.secondary_ssd_path),
+                    dest_root_override=Path(local_target_path(self._config.secondary_ssd_path)),
                     _skip_secondary=True,
                 )
                 # Recorded with the file row so prune and verify reach the mirror
@@ -1451,8 +1471,10 @@ class LocalSyncer:
         if not isinstance(offline_value, str) or not offline_value:
             return None
         try:
-            rel = backup_path.resolve().relative_to(Path(ssd_value).resolve())
-        except (OSError, ValueError):
+            rel = backup_path.resolve().relative_to(
+                Path(local_target_path(ssd_value)).resolve()
+            )
+        except (OSError, ValueError, NetworkTargetError):
             return None
         candidate = Path(offline_value) / rel
         return candidate if candidate.exists() else None

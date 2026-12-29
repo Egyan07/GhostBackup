@@ -1,19 +1,26 @@
 """Network share helpers for primary and secondary SMB targets.
 
-UNC paths are accepted on Windows. Saved credentials are connected through the
-Windows WNetAddConnection2 API, so passwords never appear in a command line.
+UNC paths are accepted on Windows and macOS. Windows uses the
+WNetAddConnection2 API. macOS mounts the share with Finder through osascript
+and passes the password in an environment variable, not in the command line.
 """
 
 from __future__ import annotations
 
 import ctypes
 import os
+import posixpath
 import secrets
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote
 
 IS_WINDOWS = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
 _ERROR_SESSION_CREDENTIAL_CONFLICT = 1219
+_MAC_MOUNTS: dict[str, str] = {}
 
 
 class NetworkTargetError(RuntimeError):
@@ -126,36 +133,106 @@ def _wnet_add_connection(remote: str, username: str, password: str) -> int:
     return int(result)
 
 
-def smb_connect(path: str, username: str = "", password: str = "") -> None:
-    """Connect a Windows SMB share when a username and password are saved.
+def _applescript_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-    Blank credentials use the current Windows session. A missing password for a
-    configured username is an error; the user must save the password first.
+
+def _mac_mount_share(root: str, username: str, password: str) -> None:
+    parts = root[2:].split("\\")
+    server, share = parts[0], parts[1]
+    script = (
+        'set smbPassword to system attribute "GHOSTBACKUP_MAC_SMB_PASSWORD"\n'
+        f'set mountedVolume to mount volume "smb://{quote(server, safe="")}/{quote(share, safe="")}" '
+        f"as user name {_applescript_string(username)} with password smbPassword\n"
+        "return POSIX path of mountedVolume\n"
+    )
+    env = os.environ.copy()
+    env["GHOSTBACKUP_MAC_SMB_PASSWORD"] = password
+    try:
+        result = subprocess.run(
+            ["/usr/bin/osascript", "-"],
+            input=script,
+            text=True,
+            capture_output=True,
+            timeout=30,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise NetworkTargetError(f"Could not mount SMB share {root} on macOS.") from exc
+    if result.returncode != 0:
+        error = (result.stderr or "").strip().splitlines()
+        detail = error[0][:160] if error else "macOS mount failed"
+        raise NetworkTargetError(f"Could not mount SMB share {root}: {detail}")
+    mount_path = (result.stdout or "").strip().splitlines()
+    path = mount_path[-1].strip() if mount_path else ""
+    if not path.startswith("/"):
+        raise NetworkTargetError(f"Could not find the mounted SMB share {root}.")
+    _MAC_MOUNTS[root] = path.rstrip("/") or "/"
+
+
+def smb_connect(path: str, username: str = "", password: str = "") -> None:
+    """Connect an SMB share when a username and password are saved.
+
+    Blank credentials use the current OS session or an existing mount. A missing
+    password for a configured username is an error; save the password first.
     """
     normalized = validate_unc_path(path)
     username = (username or "").strip()
     password = password or ""
     if not username:
-        # Blank username means the current Windows session; ignore any stale secret.
+        # Blank username means the current OS session; ignore any stale secret.
         return
     if not password:
         raise NetworkTargetError("SMB password is not saved for this target")
-    if not IS_WINDOWS:
-        raise NetworkTargetError("SMB network share targets are supported on Windows only")
-    root = unc_share_root(normalized)
-    code = int(_wnet_add_connection(root, username, password))
-    if code == 0:
-        return
-    if code == _ERROR_SESSION_CREDENTIAL_CONFLICT and os.path.exists(normalized):
+    if IS_WINDOWS:
+        root = unc_share_root(normalized)
+        code = int(_wnet_add_connection(root, username, password))
+        if code == 0:
+            return
+        if code == _ERROR_SESSION_CREDENTIAL_CONFLICT and os.path.exists(normalized):
+            return
+        raise NetworkTargetError(
+            f"Could not connect to SMB share {root}: {_win_error_text(code)} (error {code})"
+        )
+    if IS_MAC:
+        root = unc_share_root(normalized)
+        cached = _MAC_MOUNTS.get(root)
+        if cached and os.path.isdir(cached):
+            return
+        _mac_mount_share(root, username, password)
         return
     raise NetworkTargetError(
-        f"Could not connect to SMB share {root}: {_win_error_text(code)} (error {code})"
+        "SMB network share targets are supported on Windows and macOS only"
     )
+
+
+def local_target_path(path: str) -> str:
+    """Map an SMB UNC target to its local mount on macOS; keep it on Windows."""
+    if not path or not is_unc_path(path) or IS_WINDOWS or not IS_MAC:
+        return path
+    normalized = validate_unc_path(path)
+    parts = normalized[2:].split("\\")
+    server, share = parts[0], parts[1]
+    root = "\\\\" + server + "\\" + share
+    mount = _MAC_MOUNTS.get(root)
+    if not mount:
+        # shortcut: blank-login shares fall back to /Volumes/<share>; custom mount names need saved credentials.
+        candidate = posixpath.join("/Volumes", share)
+        if os.path.isdir(candidate):
+            mount = candidate
+    if not mount:
+        raise NetworkTargetError(
+            f"SMB share {root} is not mounted. Save a username and password, "
+            "or mount the share in Finder."
+        )
+    subparts = parts[2:]
+    return posixpath.join(mount, *subparts) if subparts else mount
 
 
 def probe_target_writable(path: str) -> None:
     """Check that the target folder exists and accepts a small temporary file."""
-    target = Path(path)
+    target = Path(local_target_path(path))
     if not target.exists():
         raise NetworkTargetError(f"Target folder does not exist: {path}")
     if not target.is_dir():

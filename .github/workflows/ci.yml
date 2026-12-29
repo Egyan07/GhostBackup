@@ -223,6 +223,73 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  # ── macOS package smoke test ───────────────────────────────────────────────
+  macos-package:
+    name: macOS Package Smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x64
+          - runner: macos-15
+            arch: arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build storage engine
+        run: python scripts/build_storage.py
+
+      - name: Install Node dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Install Python dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Bundle Python runtime
+        run: python scripts/bundle_python.py
+
+      - name: Build React frontend
+        run: npm run build
+
+      - name: Build macOS DMG and zip
+        run: npx electron-builder --mac --${{ matrix.arch }} --publish never
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Smoke test packaged macOS app
+        run: python scripts/smoke_packaged.py
+
+      - name: Packaged backup, verify and restore smoke test
+        run: python scripts/smoke_packaged_backup.py
+
+      - name: Upload macOS packages artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GhostBackup-macOS-${{ matrix.arch }}
+          path: |
+            release/*.dmg
+            release/*.zip
+          retention-days: 7
+          if-no-files-found: warn
+
   # ── Windows feature end-to-end tests ──────────────────────────────────────
   e2e-windows:
     name: Windows Feature E2E

@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import psutil
 
 from config import ConfigManager
+from network_target import NetworkTargetError, local_target_path
 from ransomware import is_backups_paused
 
 logger = logging.getLogger("console_agent")
@@ -119,12 +120,17 @@ def build_summary(cfg: ConfigManager, manifest: Any, syncer: Any = None) -> dict
 
     disk: dict[str, Optional[int]] = {"total_bytes": None, "free_bytes": None}
     ssd_path = getattr(cfg, "ssd_path", "")
-    if isinstance(ssd_path, str) and ssd_path and Path(ssd_path).exists():
+    if isinstance(ssd_path, str) and ssd_path:
         try:
-            usage = psutil.disk_usage(ssd_path)
-            disk = {"total_bytes": int(usage.total), "free_bytes": int(usage.free)}
-        except OSError:
-            pass
+            local_ssd = local_target_path(ssd_path)
+        except NetworkTargetError:
+            local_ssd = ""
+        if local_ssd and Path(local_ssd).exists():
+            try:
+                usage = psutil.disk_usage(local_ssd)
+                disk = {"total_bytes": int(usage.total), "free_bytes": int(usage.free)}
+            except OSError:
+                pass
 
     paused = False
     try:
@@ -196,7 +202,7 @@ def enroll_agent(
         raise ConsoleAgentError("Console did not return an agent token.")
     if not ConfigManager.save_secret("console_agent_token", token):
         raise ConsoleAgentError(
-            "Could not save the agent token in Windows Credential Manager. "
+            "Could not save the agent token in the system credential store. "
             "Set GHOSTBACKUP_CONSOLE_AGENT_TOKEN instead."
         )
     return {

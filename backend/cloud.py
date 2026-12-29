@@ -28,6 +28,7 @@ from chunk_store import (
 )
 from config import ConfigManager
 from manifest import ManifestDB
+from network_target import NetworkTargetError, local_target_path
 from ransomware import is_backups_paused
 from syncer import (
     _STREAM_MAGIC,
@@ -324,7 +325,10 @@ class CloudSyncer:
         ssd_value = cfg.ssd_path
         if not ssd_value:
             raise CloudError("Backup SSD path is not configured")
-        ssd_root = Path(ssd_value)
+        try:
+            ssd_root = Path(local_target_path(ssd_value))
+        except NetworkTargetError as exc:
+            raise CloudError(str(exc)) from exc
         current_fp = self._chunk_store.key_fingerprint
 
         rows = self._manifest.get_all_file_rows_for_cloud()

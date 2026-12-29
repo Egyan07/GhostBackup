@@ -159,7 +159,15 @@ function unregisterWindowsStartup() {
 }
 
 function isRegisteredInStartup() {
-  if (!IS_WIN || IS_DEV) return false;
+  if (IS_DEV) return false;
+  if (IS_MAC) {
+    try {
+      return app.getLoginItemSettings().openAtLogin === true;
+    } catch {
+      return false;
+    }
+  }
+  if (!IS_WIN) return false;
   try {
     const result = execFileSync("reg", ["query", STARTUP_RUN_KEY, "/v", "GhostBackup"], {
       encoding: "utf8",
@@ -169,6 +177,22 @@ function isRegisteredInStartup() {
   } catch {
     return false;
   }
+}
+
+function toggleMacStartup() {
+  if (!IS_MAC) return false;
+  const enable = !isRegisteredInStartup();
+  try {
+    app.setLoginItemSettings({ openAtLogin: enable, args: ["--startup-minimized"] });
+  } catch (err) {
+    console.warn("[startup] Could not update macOS login item:", err.message);
+    return false;
+  }
+  new Notification({
+    title: "GhostBackup",
+    body: enable ? "Will now start automatically at login" : "Removed from login startup",
+  }).show();
+  return true;
 }
 
 // ── Port Conflict Resolution ──────────────────────────────────────────────────
@@ -586,6 +610,17 @@ function createTray() {
             },
           ]
         : []),
+      ...(IS_MAC
+        ? [
+            {
+              label: startupEnabled ? "Start at Login (enabled)" : "Start at Login",
+              click: () => {
+                toggleMacStartup();
+                rebuildMenu();
+              },
+            },
+          ]
+        : []),
       { type: "separator" },
       {
         label: "Quit GhostBackup",
@@ -779,7 +814,7 @@ app.whenReady().then(async () => {
   killPortConflict(API_PORT);
 
   createWindow();
-  if (!IS_DEV && !startupDisabledByUser()) {
+  if (!IS_DEV && !IS_MAC && !startupDisabledByUser()) {
     registerWindowsStartup();
   }
 

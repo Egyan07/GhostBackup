@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,7 @@ logger = logging.getLogger("config")
 _keyring: Any = None
 try:
     import keyring as _keyring  # type: ignore[import-untyped]
-    logger.info("Keyring available — secrets can use Windows Credential Manager")
+    logger.info("Keyring available — secrets can use the system credential store")
 except ImportError:
     logger.info("Keyring not installed — using environment variables for secrets")
 
@@ -41,6 +42,10 @@ def _valid_email(value: Any) -> bool:
 
 def _is_windows() -> bool:
     return os.name == "nt"
+
+
+def _supports_smb() -> bool:
+    return os.name == "nt" or sys.platform == "darwin"
 
 
 def _validate_source(label: Any, path: Any) -> tuple[str, str]:
@@ -318,7 +323,7 @@ class ConfigManager:
                 repaired.append(key)
                 continue
             if is_unc_path(value):
-                if not _is_windows():
+                if not _supports_smb():
                     self._data[key] = ""
                     repaired.append(key)
                     continue
@@ -1022,8 +1027,8 @@ class ConfigManager:
                 if v and ("\x00" in v or v.startswith("http://") or v.startswith("https://")):
                     raise ValueError(f"{path_key} must be a local folder or SMB share path, not a URL")
                 if is_unc_path(v):
-                    if not _is_windows():
-                        raise ValueError(f"{path_key}: SMB network shares are supported on Windows only")
+                    if not _supports_smb():
+                        raise ValueError(f"{path_key}: SMB network shares are supported on Windows and macOS only")
                     try:
                         updates[path_key] = validate_unc_path(v)
                     except ValueError as exc:

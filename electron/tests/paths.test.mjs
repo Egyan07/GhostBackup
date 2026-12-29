@@ -24,6 +24,16 @@ describe("resolvePaths", () => {
     expect(p.bundledPython).toBe(path.join(resourcesPath, "python", "python.exe"));
   });
 
+  it("uses the bundled runtime and user data for a packaged macOS build", () => {
+    const rootDir = "/Applications/GhostBackup.app/Contents/Resources/app.asar";
+    const resourcesPath = "/Applications/GhostBackup.app/Contents/Resources";
+    const userData = "/Users/test/Library/Application Support/GhostBackup";
+    const p = resolvePaths({ isPackaged: true, resourcesPath, rootDir, userData, isWin: false });
+    expect(p.backendDir).toBe(path.join(resourcesPath, "backend"));
+    expect(p.configFile).toBe(path.join(userData, "config", "config.yaml"));
+    expect(p.bundledPython).toBe(path.join(resourcesPath, "python", "bin", "python3"));
+  });
+
   it("keeps the project layout in development", () => {
     const rootDir = path.join("C:", "repo");
     const p = resolvePaths({
