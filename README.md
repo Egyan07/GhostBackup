@@ -13,9 +13,9 @@ It was built for a small accounting firm in the UK that must keep seven years of
 
 ## Promo video
 
-[![GhostBackup promo video](assets/promo-poster.jpg)](assets/GhostBackup-promo.mp4)
+https://github.com/user-attachments/assets/8f569fa6-f7d9-4474-9efc-e9b3019c1c9c
 
-32 seconds, with sound. Click the image to play.
+30 seconds, with sound. [Full 1080p version](assets/GhostBackup-promo.mp4).
 
 ## What it does
 
