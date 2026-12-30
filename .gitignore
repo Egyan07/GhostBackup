@@ -99,3 +99,6 @@ backend/console.key
 backend/config/console.yaml
 backend/config/console.setup.token
 console.env
+
+# Local promo video workspace (only the rendered video and poster are in the repo)
+promo-video/
