@@ -754,6 +754,15 @@ describe("main.js IPC handler registration", () => {
     expect(result).toBe("9.4.0");
   });
 
+  it("app:author returns the name when package.json author is an object", async () => {
+    fs.writeFileSync(
+      path.join(registeredHandlers._tmpDir, "package.json"),
+      JSON.stringify({ author: { name: "Egyan07", email: "alexisegyan1232@gmail.com" } })
+    );
+    const result = await registeredHandlers["app:author"]({});
+    expect(result).toBe("Egyan07");
+  });
+
   it("app:api-token returns the API token", async () => {
     const result = await registeredHandlers["app:api-token"]({});
     expect(result).toBe("test-api-token");

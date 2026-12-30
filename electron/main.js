@@ -721,10 +721,12 @@ function registerIpcHandlers() {
 
   ipcMain.handle("app:api-url", async () => API_URL);
   ipcMain.handle("app:version", async () => app.getVersion());
-  ipcMain.handle(
-    "app:author",
-    async () => require(path.join(ROOT_DIR, "package.json")).author || ""
-  );
+  ipcMain.handle("app:author", async () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
+    const author = pkg.author;
+    // package.json keeps {name, email} for the Linux .deb metadata; the UI needs text.
+    return typeof author === "string" ? author : author?.name || "";
+  });
   ipcMain.handle("app:api-token", async () => API_TOKEN);
 
   ipcMain.handle("backend:status", async () => ({
