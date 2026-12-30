@@ -4,6 +4,11 @@ All notable changes to GhostBackup are documented here.
 
 ---
 
+## v4.2.1 — Startup Fix
+
+### Fixed
+- **App did not open after v4.2.0.** The sidebar showed the `package.json` author object as text (React error #31). It now shows the author name as plain text.
+
 ## v4.2.0 — macOS, Linux, MFA, SSO and Large Files
 
 ### Added

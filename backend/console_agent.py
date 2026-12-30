@@ -18,7 +18,7 @@ from network_target import NetworkTargetError, local_target_path
 from ransomware import is_backups_paused
 
 logger = logging.getLogger("console_agent")
-APP_VERSION = "4.2.0"
+APP_VERSION = "4.2.1"
 
 _state_lock = threading.Lock()
 _state: dict[str, Any] = {
