@@ -11,6 +11,12 @@ GhostBackup is an encrypted backup app for Windows, Linux and macOS. It keeps co
 
 It was built for a small accounting firm in the UK that must keep seven years of daily records. It runs on Windows 10 and 11, on Linux (AppImage and deb packages) and on macOS (Intel and Apple Silicon DMG packages).
 
+## Promo video
+
+[![GhostBackup promo video](assets/promo-poster.jpg)](assets/GhostBackup-promo.mp4)
+
+32 seconds, with sound. Click the image to play.
+
 ## What it does
 
 - **Runs on a schedule and when files change.** Open files such as QuickBooks databases are read from a Windows snapshot, so work does not stop during a backup.
