@@ -5,6 +5,7 @@ import LiveRun from "./pages/LiveRun";
 import LogsViewer from "./pages/LogsViewer";
 import BackupConfig from "./pages/BackupConfig";
 import RestoreUI from "./pages/RestoreUI";
+import RestoreDrills from "./pages/RestoreDrills";
 import VersionHistory from "./pages/VersionHistory";
 import Images from "./pages/Images";
 import RecoveryMedia from "./pages/RecoveryMedia";
@@ -28,6 +29,7 @@ const NAV: NavEntry[] = [
   { id: "logs", label: "Logs", icon: "logs", sec: "Monitor" },
   { id: "config", label: "Backup Config", icon: "config", sec: "Configure" },
   { id: "restore", label: "Restore", icon: "restore", sec: "Configure" },
+  { id: "drills", label: "Restore Drills", icon: "shield", sec: "Configure" },
   { id: "history", label: "Version History", icon: "history", sec: "Configure" },
   { id: "images", label: "Full Images", icon: "drive", sec: "Configure" },
   { id: "recovery", label: "Recovery Media", icon: "shield", sec: "Configure" },
@@ -40,6 +42,7 @@ const PAGE_TITLES: Record<string, string> = {
   logs: "Logs & History",
   config: "Backup Config",
   restore: "Restore",
+  drills: "Restore Drills",
   history: "Version History",
   images: "Full Disk Images",
   recovery: "Recovery Media",
@@ -52,6 +55,7 @@ const PAGES: Record<string, ComponentType> = {
   logs: LogsViewer,
   config: BackupConfig,
   restore: RestoreUI,
+  drills: RestoreDrills,
   history: VersionHistory,
   images: Images,
   recovery: RecoveryMedia,
@@ -80,7 +84,7 @@ export default function App() {
   const [screen, setScreen] = useState("dashboard");
   const [health, setHealth] = useState<HealthData | null>(null);
   const [clock, setClock] = useState("");
-  const [appVersion, setAppVersion] = useState("v3.0.0");
+  const [appVersion, setAppVersion] = useState("");
   const [appAuthor, setAppAuthor] = useState("");
   const [theme, setTheme] = useState(() => localStorage.getItem("gb-theme") || "light");
   const [keyBackup, setKeyBackup] = useState<EncryptionKeyInfo | null>(null);
@@ -188,32 +192,25 @@ export default function App() {
             <div key={sec}>
               <div className="sidebar-section-label">{sec}</div>
               {NAV.filter((n) => n.sec === sec).map((n) => (
-                <div
+                <button
+                  type="button"
                   key={n.id}
                   className={`nav-item ${screen === n.id ? "active" : ""}`}
                   onClick={() => setScreen(n.id)}
-                  role="button"
-                  tabIndex={0}
                   aria-current={screen === n.id ? "page" : undefined}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setScreen(n.id);
-                    }
-                  }}
                 >
                   <span className="nav-icon">
                     <Icon name={n.icon} size={16} />
                   </span>
                   <span>{n.label}</span>
-                </div>
+                </button>
               ))}
             </div>
           ))}
         </div>
 
         <div className="sidebar-footer">
-          <span className="version-chip">{appVersion}</span>
+          {appVersion && <span className="version-chip">{appVersion}</span>}
           {appAuthor && <span>{appAuthor}</span>}
         </div>
       </nav>

@@ -531,12 +531,75 @@ export interface WatcherSource {
   last_triggered?: string;
 }
 
+export interface DrillError {
+  file?: string;
+  error?: string;
+}
+
+export interface DrillSampleFile {
+  library?: string;
+  name?: string;
+  size?: number;
+}
+
+export interface DrillRecord {
+  id: number;
+  due_date: string;
+  completed_at: string | null;
+  restore_run_id: number | null;
+  notes: string | null;
+  kind: string;
+  status: string;
+  files_checked: number;
+  files_failed: number;
+  files_skipped: number;
+  duration_seconds: number;
+  details?: {
+    run_id?: number | null;
+    files_restored?: number;
+    errors?: DrillError[];
+    sample?: DrillSampleFile[];
+    temp_dir_removed?: boolean;
+  };
+}
+
+export interface DrillResult {
+  id?: number | null;
+  kind: string;
+  status: string;
+  checked_at: string;
+  run_id?: number | null;
+  files_checked: number;
+  files_restored?: number;
+  files_failed: number;
+  files_skipped: number;
+  duration_seconds?: number;
+  errors?: DrillError[];
+  notes?: string;
+}
+
+export interface DrillRunState {
+  running: boolean;
+  kind?: string | null;
+  phase?: string;
+  started_at?: string | null;
+  last_error?: string | null;
+  last_result?: DrillResult | null;
+}
+
 export interface DrillStatus {
+  enabled?: boolean;
+  interval_days?: number;
+  files_count?: number;
+  email_report?: boolean;
+  running?: boolean;
+  state?: DrillRunState;
   last_completed: string | null;
+  last_result?: DrillRecord | null;
   days_since_last: number | null;
   next_due: string | null;
   overdue: boolean;
-  history?: unknown[];
+  history?: DrillRecord[];
 }
 
 export interface VerifyResult {

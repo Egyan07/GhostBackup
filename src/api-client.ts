@@ -338,7 +338,17 @@ export const api = {
   watcherStop: () => request("POST", "/watcher/stop") as Promise<WatcherStatus>,
 
   // Restore drills
-  drillStatus: () => request("GET", "/settings/drill-status") as Promise<DrillStatus>,
+  drillStatus: () => request("GET", "/drills/status") as Promise<DrillStatus>,
+  runDrill: (body?: { files_count?: number }) =>
+    request("POST", "/drills/run", body ?? {}) as Promise<{ message: string; running: boolean }>,
+  drillReportHtml: async (): Promise<string> => {
+    const [token, baseUrl] = await Promise.all([_getToken(), _getBaseUrl()]);
+    const res = await fetch(baseUrl + "/drills/report", {
+      headers: { "X-API-Key": token },
+    });
+    if (!res.ok) throw new ApiError(res.status, res.statusText);
+    return res.text();
+  },
 
   // Encryption
   generateEncryptionKey: () =>
