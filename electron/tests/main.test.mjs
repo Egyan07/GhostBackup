@@ -646,6 +646,7 @@ describe("main.js IPC handler registration", () => {
       "fs",
       "path",
       "process",
+      "restrictWindowsAcl",
       "isRegisteredInStartup",
       "registerWindowsStartup",
       "unregisterWindowsStartup",
@@ -676,6 +677,7 @@ describe("main.js IPC handler registration", () => {
       fs,
       path,
       process,
+      vi.fn(), // restrictWindowsAcl
       vi.fn().mockReturnValue(false), // isRegisteredInStartup
       vi.fn(), // registerWindowsStartup
       vi.fn() // unregisterWindowsStartup
@@ -797,6 +799,7 @@ describe("main.js IPC handler registration", () => {
       {},
       { key: "GHOSTBACKUP_ENCRYPTION_KEY", value: "bad\nvalue" }
     );
+    expect(result.success).toBe(false);
     expect(result.error).toBeTruthy();
   });
 
@@ -916,7 +919,7 @@ describe("CSP configuration", () => {
     const callbackSrc = mainSrc.slice(cbStart + 1, cbEnd - 1).trim();
 
     // Wrap it so we can call it
-    cspCallback = new Function("return " + callbackSrc)();
+    cspCallback = new Function("API_PORT", "return " + callbackSrc)(8765);
   });
 
   it("sets Content-Security-Policy header in the response", () => {
@@ -1067,7 +1070,7 @@ describe("credential persistence to .env.local", () => {
 
   function saveCredential(envFilePath, key, value) {
     const safeValue = value.replace(/[\r\n"\\]/g, "");
-    if (safeValue !== value) return { error: "Invalid characters" };
+    if (safeValue !== value) return { success: false, error: "Invalid characters" };
     let envContent = fs.existsSync(envFilePath) ? fs.readFileSync(envFilePath, "utf8") : "";
     const regex = new RegExp(`^${key}=.*$`, "m");
     if (regex.test(envContent)) {
@@ -1104,6 +1107,7 @@ describe("credential persistence to .env.local", () => {
 
   it("rejects values with invalid characters", () => {
     const result = saveCredential(envFile, "KEY", "bad\nvalue");
+    expect(result.success).toBe(false);
     expect(result.error).toBeTruthy();
   });
 

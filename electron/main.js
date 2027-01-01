@@ -23,7 +23,7 @@ const fs = require("fs");
 const http = require("http");
 const crypto = require("crypto");
 const { spawn, execSync, execFileSync } = require("child_process");
-const { resolvePaths, pickPython, ensurePackagedData } = require("./paths");
+const { resolvePaths, pickPython, ensurePackagedData, restrictWindowsAcl } = require("./paths");
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 const API_PORT = Number(process.env.GHOSTBACKUP_API_PORT || 8765);
@@ -422,15 +422,23 @@ function waitForBackend(timeoutMs = HEALTH_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const start = Date.now();
     let attempts = 0;
+    let settled = false;
     const delays = [200, 300, 500, 800, 1000, 1500, 2000];
 
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+
     const poll = () => {
+      if (settled) return;
       attempts++;
       const req = http.get(API_HEALTH_URL, (res) => {
         if (res.statusCode === 200) {
           console.log(`[main] Backend ready after ${attempts} polls (${Date.now() - start}ms)`);
           backendReady = true;
-          resolve();
+          finish(resolve);
         } else {
           scheduleRetry();
         }
@@ -443,8 +451,9 @@ function waitForBackend(timeoutMs = HEALTH_TIMEOUT) {
     };
 
     const scheduleRetry = () => {
+      if (settled) return;
       if (Date.now() - start > timeoutMs) {
-        reject(new Error(`Backend did not become ready within ${timeoutMs}ms`));
+        finish(reject, new Error(`Backend did not become ready within ${timeoutMs}ms`));
         return;
       }
       const delay = delays[Math.min(attempts, delays.length - 1)];
@@ -510,7 +519,7 @@ function createWindow() {
               "style-src 'self' 'unsafe-inline'; " +
               "img-src 'self' data:; " +
               "font-src 'self'; " +
-              "connect-src 'self' http://localhost:8765 http://127.0.0.1:8765; " +
+              `connect-src 'self' http://localhost:${API_PORT} http://127.0.0.1:${API_PORT}; ` +
               "object-src 'none'; " +
               "base-uri 'self'; " +
               "form-action 'self'; " +
@@ -668,7 +677,9 @@ function registerIpcHandlers() {
       return { success: false, error: "Unknown credential key" };
     }
     const safeValue = value.replace(/[\r\n"\\]/g, "");
-    if (safeValue !== value) return { error: "Invalid characters in credential value" };
+    if (safeValue !== value) {
+      return { success: false, error: "Invalid characters in credential value" };
+    }
     try {
       process.env[key] = safeValue;
       fs.mkdirSync(path.dirname(ENV_FILE), { recursive: true });
@@ -680,6 +691,7 @@ function registerIpcHandlers() {
         envContent += `\n${key}="${safeValue}"`;
       }
       fs.writeFileSync(ENV_FILE, envContent.trim() + "\n", { mode: 0o600 });
+      restrictWindowsAcl(ENV_FILE);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };

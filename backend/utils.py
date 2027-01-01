@@ -17,3 +17,16 @@ def fmt_duration(s: int) -> str:
     if h:  return f"{h}h {m}m {sec}s"
     if m:  return f"{m}m {sec}s"
     return f"{sec}s"
+
+
+def path_has_subfolder(path: str, subfolder: str) -> bool:
+    """True when subfolder matches whole segments of path, not a substring."""
+    parts = [p.lower() for p in str(path or "").replace("\\", "/").split("/") if p]
+    wanted = [p.lower() for p in str(subfolder or "").replace("\\", "/").split("/") if p]
+    if not wanted:
+        return True
+    size = len(wanted)
+    return any(
+        parts[i:i + size] == wanted
+        for i in range(len(parts) - size + 1)
+    )

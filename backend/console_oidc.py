@@ -77,18 +77,23 @@ def _http_json(
 
 def discover(issuer: str) -> dict[str, Any]:
     base = _validate_url(issuer, "issuer")
+    allow_http = base.startswith("http://")
     url = base.rstrip("/") + "/.well-known/openid-configuration"
-    metadata = _http_json(url, allow_http=base.startswith("http://"))
+    metadata = _http_json(url, allow_http=allow_http)
     for key in ("issuer", "authorization_endpoint", "token_endpoint", "jwks_uri"):
         if not isinstance(metadata.get(key), str) or not metadata[key].strip():
             raise OidcError(f"Identity provider discovery is missing {key}.")
     if metadata["issuer"].rstrip("/") != base.rstrip("/"):
         raise OidcError("Identity provider discovery issuer does not match the configured issuer.")
     metadata["authorization_endpoint"] = _validate_url(
-        metadata["authorization_endpoint"], "authorization endpoint"
+        metadata["authorization_endpoint"], "authorization endpoint", allow_http=allow_http
     )
-    metadata["token_endpoint"] = _validate_url(metadata["token_endpoint"], "token endpoint")
-    metadata["jwks_uri"] = _validate_url(metadata["jwks_uri"], "JWKS endpoint")
+    metadata["token_endpoint"] = _validate_url(
+        metadata["token_endpoint"], "token endpoint", allow_http=allow_http
+    )
+    metadata["jwks_uri"] = _validate_url(
+        metadata["jwks_uri"], "JWKS endpoint", allow_http=allow_http
+    )
     return metadata
 
 
@@ -143,6 +148,7 @@ def exchange_code(
     ).encode("ascii")
     token = _http_json(
         metadata["token_endpoint"],
+        allow_http=str(metadata["token_endpoint"]).startswith("http://"),
         data=body,
         headers={
             "Authorization": f"Basic {basic}",

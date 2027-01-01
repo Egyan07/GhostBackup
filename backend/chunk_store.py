@@ -292,6 +292,15 @@ def _write_atomic(dest: Path, payload: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         tmp.replace(dest)
+        if hasattr(os, "O_DIRECTORY"):
+            try:
+                dir_fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            except OSError:
+                pass
     finally:
         tmp.unlink(missing_ok=True)
 

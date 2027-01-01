@@ -1,6 +1,21 @@
+const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+
+function restrictWindowsAcl(file) {
+  if (process.platform !== "win32") return;
+  const account = process.env.USERNAME || os.userInfo().username;
+  const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${account}` : account;
+  try {
+    execFileSync("icacls", [file, "/inheritance:r", "/grant:r", `${user}:F`], {
+      stdio: "ignore",
+    });
+  } catch (err) {
+    console.warn(`[paths] Could not restrict permissions on ${file}: ${err.message}`);
+  }
+}
 
 function resolvePaths({ isPackaged, resourcesPath, rootDir, userData, isWin }) {
   const resourceRoot = isPackaged ? resourcesPath : rootDir;
@@ -57,6 +72,7 @@ function generateEnvFile(envFile) {
   lines.push(`GHOSTBACKUP_ENCRYPTION_KEY="${key}"`, `GHOSTBACKUP_HKDF_SALT="${salt}"`);
   fs.mkdirSync(path.dirname(envFile), { recursive: true });
   fs.writeFileSync(envFile, lines.join("\n") + "\n", { mode: 0o600 });
+  restrictWindowsAcl(envFile);
   return true;
 }
 
@@ -71,4 +87,10 @@ function ensurePackagedData(paths) {
   }
 }
 
-module.exports = { resolvePaths, pickPython, generateEnvFile, ensurePackagedData };
+module.exports = {
+  resolvePaths,
+  pickPython,
+  generateEnvFile,
+  ensurePackagedData,
+  restrictWindowsAcl,
+};

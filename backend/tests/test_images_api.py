@@ -231,10 +231,13 @@ class TestImagesStatusAndStart:
         assert "paused" in r.json()["detail"].lower()
         env.manifest.delete_security_state("ransomware_pause")
 
-        api_module._active_run = {"run_id": 1}
+        api_module._active_run = {"run_id": 1, "status": "running"}
         r = client.post("/images/start", json={})
         assert r.status_code == 409
         assert "backup run is active" in r.json()["detail"].lower()
+        api_module._active_run = {"run_id": 1, "status": "success"}
+        r = client.post("/images/start", json={})
+        assert r.status_code == 200, r.text
         api_module._active_run = None
 
         api_module._image_state["running"] = True

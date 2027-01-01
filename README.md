@@ -261,7 +261,7 @@ For a dense large-file run, use `scripts/large_mixed_backup.py`. It defaults to 
 
 ## API
 
-The desktop backend has 61 endpoints. Everything except `/health` needs the API key. The schema is served at `/openapi.json` while the app runs. The central console is a separate app with 34 endpoints under `/api`.
+The desktop backend has 61 endpoints. Everything except `/health` needs the API key. Set `GHOSTBACKUP_ENABLE_DOCS=1` to serve `/docs` and `/openapi.json` while the app runs. The central console is a separate app with 34 endpoints under `/api`.
 
 <details>
 <summary>Endpoint list</summary>

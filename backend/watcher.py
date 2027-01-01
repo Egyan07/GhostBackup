@@ -54,10 +54,11 @@ class _SourceHandler(FileSystemEventHandler):
         self._pending_count = 0
 
     def on_any_event(self, event: FileSystemEvent) -> None:
-        if event.is_directory:
-            return
         event_type = str(getattr(event, "event_type", "") or "").lower()
         if event_type not in TRIGGER_EVENT_TYPES:
+            return
+        # Directory moves and deletes can remove files inside the folder.
+        if event.is_directory and event_type not in ("moved", "deleted"):
             return
         src = str(getattr(event, "src_path", "") or "")
         if not src:

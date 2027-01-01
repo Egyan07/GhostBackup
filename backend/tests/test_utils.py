@@ -6,7 +6,7 @@ Run with:  pytest backend/tests/test_utils.py -v
 
 import pytest
 
-from utils import fmt_bytes, fmt_duration
+from utils import fmt_bytes, fmt_duration, path_has_subfolder
 
 
 # ── fmt_bytes ─────────────────────────────────────────────────────────────────
@@ -96,3 +96,20 @@ class TestFmtDuration:
     ])
     def test_parametrized(self, s, expected):
         assert fmt_duration(s) == expected
+
+
+# ── path_has_subfolder ────────────────────────────────────────────────────────
+
+class TestPathHasSubfolder:
+    def test_matches_whole_segment_only(self):
+        assert path_has_subfolder("/data/Docs/report.pdf", "Docs")
+        assert not path_has_subfolder("/data/MyDocs/report.pdf", "Docs")
+        assert not path_has_subfolder("/data/Docs2/report.pdf", "Docs")
+
+    def test_matches_nested_subfolder_and_backslashes(self):
+        assert path_has_subfolder(r"C:\data\Clients\2026\a.txt", "Clients/2026")
+        assert path_has_subfolder(r"C:\data\Clients\2026\a.txt", r"Clients\2026")
+        assert not path_has_subfolder(r"C:\data\Clients\2025\a.txt", "Clients/2026")
+
+    def test_empty_subfolder_matches_anything(self):
+        assert path_has_subfolder("/any/path", "")

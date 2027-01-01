@@ -14,7 +14,7 @@ describe("Fine-grained CSP directives (production)", () => {
   let cspCallback;
   let cspValue;
 
-  beforeEach(() => {
+  function loadCspCallback(apiPort) {
     const mainPath = path.join(process.cwd(), "electron", "main.js");
     const mainSrc = fs.readFileSync(mainPath, "utf8");
 
@@ -35,7 +35,11 @@ describe("Fine-grained CSP directives (production)", () => {
     }
 
     const callbackSrc = mainSrc.slice(cbStart + 1, cbEnd - 1).trim();
-    cspCallback = new Function("return " + callbackSrc)();
+    return new Function("API_PORT", "return " + callbackSrc)(apiPort);
+  }
+
+  beforeEach(() => {
+    cspCallback = loadCspCallback(8765);
 
     // Capture the CSP header value
     cspCallback({ responseHeaders: {} }, (obj) => {
@@ -73,6 +77,16 @@ describe("Fine-grained CSP directives (production)", () => {
 
   it("includes connect-src 'self'", () => {
     expect(cspValue).toMatch(/connect-src\s+'self'/);
+  });
+
+  it("uses the configured API port in connect-src", () => {
+    let value = "";
+    loadCspCallback(9123)({ responseHeaders: {} }, (obj) => {
+      value = obj.responseHeaders["Content-Security-Policy"][0];
+    });
+    expect(value).toMatch(/connect-src\s+[^;]*http:\/\/localhost:9123/);
+    expect(value).toMatch(/connect-src\s+[^;]*http:\/\/127\.0\.0\.1:9123/);
+    expect(value).not.toContain(":8765");
   });
 
   it("includes object-src 'none'", () => {

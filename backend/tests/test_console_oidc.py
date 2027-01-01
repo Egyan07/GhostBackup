@@ -69,6 +69,46 @@ def test_discovery_rejects_http_public_and_missing_fields(monkeypatch):
         console_oidc.discover("https://idp.example")
 
 
+def test_discovery_allows_local_http_endpoints(monkeypatch):
+    seen = {}
+
+    def fake_http(url, data=None, headers=None, allow_http=False):
+        seen["allow_http"] = allow_http
+        return {
+            "issuer": "http://localhost:8080/realms/test",
+            "authorization_endpoint": "http://localhost:8080/auth",
+            "token_endpoint": "http://localhost:8080/token",
+            "jwks_uri": "http://localhost:8080/jwks",
+        }
+
+    monkeypatch.setattr(console_oidc, "_http_json", fake_http)
+    meta = console_oidc.discover("http://localhost:8080/realms/test")
+    assert seen["allow_http"] is True
+    assert meta["token_endpoint"] == "http://localhost:8080/token"
+
+
+def test_exchange_code_allows_local_http_token_endpoint(monkeypatch):
+    captured = {}
+
+    def fake_http(url, data=None, headers=None, allow_http=False):
+        captured["allow_http"] = allow_http
+        return {"id_token": "tok"}
+
+    monkeypatch.setattr(console_oidc, "discover", lambda issuer: {
+        "issuer": issuer,
+        "authorization_endpoint": "http://localhost:8080/auth",
+        "token_endpoint": "http://localhost:8080/token",
+        "jwks_uri": "http://localhost:8080/jwks",
+    })
+    monkeypatch.setattr(console_oidc, "_http_json", fake_http)
+    token, _, _ = console_oidc.exchange_code(
+        {"issuer": "http://localhost:8080", "client_id": "c", "client_secret": "s"},
+        "code", "verifier", "http://localhost:3000/cb",
+    )
+    assert token == "tok"
+    assert captured["allow_http"] is True
+
+
 def test_exchange_code_posts_basic_auth_and_pkce(monkeypatch):
     monkeypatch.setattr(
         console_oidc,

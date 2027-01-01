@@ -1371,7 +1371,10 @@ class LocalSyncer:
                     continue
                 dest = Path(original)
             else:
-                assert dest_root is not None
+                if dest_root is None:
+                    errors.append({"file": str(rel_path), "error": "Restore destination is not set"})
+                    failed += 1
+                    continue
                 dest = (dest_root / rel_path).resolve()
                 if not dest.is_relative_to(dest_root):
                     errors.append({"file": str(rel_path), "error": "Path traversal detected"})
@@ -1713,7 +1716,11 @@ class LocalSyncer:
         ssd = getattr(self._config, "ssd_path", "")
         if not isinstance(ssd, str) or not ssd:
             return 0
-        if not (Path(ssd) / ".ghostbackup" / "chunks").exists():
+        try:
+            ssd_root = Path(local_target_path(ssd))
+        except NetworkTargetError:
+            return 0
+        if not (ssd_root / ".ghostbackup" / "chunks").exists():
             return 0
         rows = self._manifest.get_unreferenced_chunks()
         if not isinstance(rows, list) or not rows:

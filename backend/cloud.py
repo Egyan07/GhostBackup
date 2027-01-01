@@ -772,7 +772,10 @@ class CloudSyncer:
                     continue
                 dest = Path(original)
             else:
-                assert dest_root is not None
+                if dest_root is None:
+                    errors.append({"file": str(rel_path), "error": "Restore destination is not set"})
+                    failed += 1
+                    continue
                 dest = (dest_root / rel_path).resolve()
                 if not dest.is_relative_to(dest_root):
                     errors.append({"file": str(rel_path), "error": "Path traversal detected"})

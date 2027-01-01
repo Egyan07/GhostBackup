@@ -30,6 +30,39 @@ def _make_event(src_path: str, event_type: str = "modified"):
 
 # ── Tests ────────────────────────────────────────────────────────────────────
 
+class TestDirectoryEvents:
+    def _handler(self, triggered):
+        return _SourceHandler(
+            label="Test",
+            source_path="/tmp/test",
+            exclude_patterns=[],
+            on_trigger=lambda label: triggered.append(label),
+            debounce_seconds=0.05,
+            cooldown_seconds=0,
+        )
+
+    def test_directory_move_and_delete_trigger_backup(self):
+        triggered = []
+        handler = self._handler(triggered)
+        for event_type in ("moved", "deleted"):
+            ev = _make_event("/tmp/test/folder", event_type)
+            ev.is_directory = True
+            handler.on_any_event(ev)
+        time.sleep(0.15)
+        assert len(triggered) == 1
+        handler.cancel()
+
+    def test_directory_modified_does_not_trigger(self):
+        triggered = []
+        handler = self._handler(triggered)
+        ev = _make_event("/tmp/test/folder", "modified")
+        ev.is_directory = True
+        handler.on_any_event(ev)
+        time.sleep(0.15)
+        assert triggered == []
+        handler.cancel()
+
+
 class TestWatcherDebounce:
     def test_watcher_debounce(self):
         """Verify rapid changes are debounced to a single callback."""

@@ -4,9 +4,9 @@
 
 | Version | Support Level       |
 | ------- | ------------------- |
-| 3.4.x   | Full support        |
-| 3.3.x   | Security fixes only |
-| < 3.3   | Unsupported         |
+| 4.2.x   | Full support        |
+| 4.1.x   | Security fixes only |
+| < 4.1   | Unsupported         |
 
 ## Reporting a Vulnerability
 
@@ -92,8 +92,9 @@ Heartbeats carry summary status only, not file names or file content.
 
 `trust_proxy` is off by default. `X-Forwarded-For` is used for rate limits and
 audit logs only when the console runs behind a trusted reverse proxy such as
-the bundled Caddy container. The console has no MFA, SSO, multi-tenant or
-high-availability support.
+the bundled Caddy container. The console supports TOTP MFA
+(required for admins) and optional OpenID Connect SSO. It has no multi-tenant
+or high-availability support.
 
 The following are **out of scope**:
 
@@ -112,6 +113,6 @@ please get in touch.
 
 ## Architecture Notes
 
-GhostBackup is a Windows desktop application built with Electron, React, and a
-FastAPI backend. The API binds exclusively to `127.0.0.1` and is not intended
+GhostBackup is a desktop application for Windows, Linux and macOS built with
+Electron, React, and a FastAPI backend. The API binds exclusively to `127.0.0.1` and is not intended
 to be network-accessible. All backup encryption uses AES-256-GCM.

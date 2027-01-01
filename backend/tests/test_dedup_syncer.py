@@ -490,6 +490,24 @@ class TestChunkedPrune:
         assert env.syncer.restore_files([old_row], str(old_dest))["failed"] == 1
 
 
+    def test_garbage_collection_resolves_network_target_path(
+        self, env_factory, monkeypatch, tmp_path
+    ):
+        env = env_factory()
+        (env.source / "doc.bin").write_bytes(_data(50_000, 3))
+        _, _, paths, _ = _backup(env)
+        env.manifest.remove_file_chunks_by_backup_path(paths[0])
+        mapped = tmp_path / "mapped_ssd"
+        env.ssd.rename(mapped)
+        unc = r"\\server\share\Backup"
+        env.cfg._data["ssd_path"] = unc
+        mapper = lambda value: str(mapped) if value == unc else value
+        monkeypatch.setattr(syncer_mod, "local_target_path", mapper)
+        monkeypatch.setattr(__import__("chunk_store"), "local_target_path", mapper)
+        assert env.syncer._collect_garbage_chunks() > 0
+        assert _chunk_files(mapped) == []
+
+
 class TestConfigDedupSettings:
     def test_defaults_update_and_validation(self, tmp_path):
         config_path = tmp_path / "config.yaml"
