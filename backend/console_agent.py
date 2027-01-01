@@ -138,6 +138,25 @@ def build_summary(cfg: ConfigManager, manifest: Any, syncer: Any = None) -> dict
     except Exception:
         paused = False
 
+    drill: Optional[dict] = None
+    if manifest is not None:
+        try:
+            history = manifest.get_drill_history(limit=1)
+            last_ok = manifest.get_last_drill_completion()
+            row = history[0] if isinstance(history, list) and history else None
+            if isinstance(row, dict) or isinstance(last_ok, str):
+                row = row if isinstance(row, dict) else {}
+                drill = {
+                    "last_completed": last_ok if isinstance(last_ok, str) else None,
+                    "status": str(row.get("status") or ("success" if last_ok else "")),
+                    "files_checked": int(row.get("files_checked") or 0),
+                    "files_failed": int(row.get("files_failed") or 0),
+                    "checked_at": str(row.get("due_date") or last_ok or ""),
+                    "interval_days": int(getattr(cfg, "restore_drill_interval_days", 30) or 30),
+                }
+        except Exception as exc:
+            logger.debug("Could not read drill history for console summary: %s", exc)
+
     return {
         "machine_name": (platform.node() or "")[:120],
         "app_version": APP_VERSION,
@@ -148,6 +167,7 @@ def build_summary(cfg: ConfigManager, manifest: Any, syncer: Any = None) -> dict
         },
         "runs": runs,
         "alerts": alerts,
+        "drill": drill,
     }
 
 

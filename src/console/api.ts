@@ -58,6 +58,10 @@ export interface AgentView {
   last_run_files_failed: number;
   last_run_bytes_transferred: number;
   last_run_duration_seconds: number;
+  last_drill_at: string | null;
+  last_drill_status: string | null;
+  last_drill_files_checked: number | null;
+  last_drill_files_failed: number | null;
   online: boolean;
   health: "offline" | "paused" | "ok" | "warning" | "error" | "interrupted" | "unknown";
 }

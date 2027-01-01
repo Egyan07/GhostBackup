@@ -816,6 +816,42 @@ def test_client_ip_trusts_proxy_only_when_enabled(client):
     assert failed and failed[0]["ip_address"] == "198.51.100.21"
 
 
+def test_rate_limit_key_uses_forwarded_ip_when_trust_proxy_enabled():
+    from types import SimpleNamespace
+
+    req = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(trust_proxy=True)),
+        headers={"x-forwarded-for": "198.51.100.20, 10.0.0.1"},
+        client=SimpleNamespace(host="10.0.0.1"),
+    )
+    assert console_api._rate_limit_key(req) == "198.51.100.20"
+    req.app.state.trust_proxy = False
+    assert console_api._rate_limit_key(req) == "10.0.0.1"
+
+
+def test_heartbeat_stores_restore_drill_status(client):
+    _, admin_headers = _setup(client)
+    _, agent_headers = _enroll_agent(client, admin_headers, name="PC-DRILL")
+    payload = _heartbeat_payload(
+        drill={
+            "last_completed": "2027-01-02T04:00:00+00:00",
+            "status": "success",
+            "files_checked": 3,
+            "files_failed": 0,
+            "checked_at": "2027-01-02T04:00:00+00:00",
+            "interval_days": 30,
+        }
+    )
+    res = client.post("/api/agents/heartbeat", headers=agent_headers, json=payload)
+    assert res.status_code == 200, res.text
+    agents = client.get("/api/console/agents", headers=admin_headers).json()
+    agent = next(a for a in agents if a["name"] == "PC-DRILL")
+    assert agent["last_drill_status"] == "success"
+    assert agent["last_drill_files_checked"] == 3
+    assert agent["last_drill_files_failed"] == 0
+    assert agent["last_drill_at"] == "2027-01-02T04:00:00+00:00"
+
+
 def test_alert_dismiss_and_agent_removal_permissions(client, store):
     _, admin_headers = _setup(client)
     _enroll_agent(client, admin_headers)

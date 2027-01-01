@@ -135,6 +135,10 @@ def _agent_dict(agent: Agent) -> dict:
         "last_run_files_failed": agent.last_run_files_failed,
         "last_run_bytes_transferred": agent.last_run_bytes_transferred,
         "last_run_duration_seconds": agent.last_run_duration_seconds,
+        "last_drill_at": agent.last_drill_at,
+        "last_drill_status": agent.last_drill_status,
+        "last_drill_files_checked": agent.last_drill_files_checked,
+        "last_drill_files_failed": agent.last_drill_files_failed,
     }
 
 
@@ -777,6 +781,7 @@ class ConsoleStore:
         alerts = payload.get("alerts") or []
         disk = payload.get("disk") or {}
         health = payload.get("health") or {}
+        drill = payload.get("drill") or {}
         last_run = runs[0] if isinstance(runs, list) and runs else None
         new_alerts: list[dict] = []
         with self._SessionLocal() as session:
@@ -825,6 +830,14 @@ class ConsoleStore:
                 _optional_int(last_run.get("duration_seconds"), 0)
                 if isinstance(last_run, dict) else 0
             )
+            if isinstance(drill, dict) and drill:
+                agent.last_drill_at = (
+                    str(drill.get("checked_at") or drill.get("last_completed") or "")[:60]
+                    or None
+                )
+                agent.last_drill_status = str(drill.get("status") or "")[:20] or None
+                agent.last_drill_files_checked = _optional_int(drill.get("files_checked"), 0)
+                agent.last_drill_files_failed = _optional_int(drill.get("files_failed"), 0)
 
             seen_run_ids: set[int] = set()
             for run in runs if isinstance(runs, list) else []:

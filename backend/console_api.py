@@ -48,7 +48,15 @@ logger = logging.getLogger("console_api")
 APP_VERSION = "4.2.1"
 OFFLINE_AFTER_SECONDS = 300
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_limiter = Limiter(key_func=get_remote_address)
+def _rate_limit_key(request: Request) -> str:
+    if getattr(request.app.state, "trust_proxy", False):
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            return forwarded.split(",")[0].strip()[:64]
+    return get_remote_address(request)
+
+
+_limiter = Limiter(key_func=_rate_limit_key)
 
 
 def load_console_config() -> dict:
@@ -282,6 +290,16 @@ class HeartbeatHealth(BaseModel):
     backups_paused: bool = False
 
 
+class HeartbeatDrill(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    last_completed: Optional[str] = Field(default=None, max_length=60)
+    status: str = Field(default="", max_length=20)
+    files_checked: int = Field(default=0, ge=0)
+    files_failed: int = Field(default=0, ge=0)
+    checked_at: Optional[str] = Field(default=None, max_length=60)
+    interval_days: int = Field(default=30, ge=1, le=365)
+
+
 class HeartbeatRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
     machine_name: str = Field(default="", max_length=120)
@@ -290,6 +308,7 @@ class HeartbeatRequest(BaseModel):
     health: HeartbeatHealth = Field(default_factory=HeartbeatHealth)
     runs: list[HeartbeatRun] = Field(default_factory=list, max_length=100)
     alerts: list[HeartbeatAlert] = Field(default_factory=list, max_length=100)
+    drill: Optional[HeartbeatDrill] = None
 
 
 class SmtpUpdateRequest(BaseModel):

@@ -100,6 +100,10 @@ class Agent(Base):
     last_run_files_failed = Column(Integer, nullable=True)
     last_run_bytes_transferred = Column(Integer, nullable=True)
     last_run_duration_seconds = Column(Integer, nullable=True)
+    last_drill_at = Column(String(60), nullable=True)
+    last_drill_status = Column(String(20), nullable=True)
+    last_drill_files_checked = Column(Integer, nullable=True)
+    last_drill_files_failed = Column(Integer, nullable=True)
 
 
 class AgentRun(Base):

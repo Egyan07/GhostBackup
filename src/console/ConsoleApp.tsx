@@ -592,6 +592,7 @@ function OverviewPage({
                   <th>Health</th>
                   <th>Last seen</th>
                   <th>Last backup</th>
+                  <th>Restore drill</th>
                   <th>Disk free</th>
                   <th>Alerts</th>
                 </tr>
@@ -621,6 +622,21 @@ function OverviewPage({
                       {agent.last_run_finished_at ? (
                         <div className="gb-muted gb-small">
                           {formatDate(agent.last_run_finished_at)}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td>
+                      {agent.last_drill_status
+                        ? agent.last_drill_status === "success"
+                          ? "Passed"
+                          : "Failed"
+                        : "No drill"}
+                      {agent.last_drill_at ? (
+                        <div className="gb-muted gb-small">
+                          {formatDate(agent.last_drill_at)}
+                          {agent.last_drill_files_checked != null
+                            ? ` · ${agent.last_drill_files_checked} checked`
+                            : ""}
                         </div>
                       ) : null}
                     </td>
