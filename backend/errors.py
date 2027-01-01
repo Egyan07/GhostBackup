@@ -4,7 +4,7 @@ Each error has a code (GB-Exxx), a human-readable message, and a fix suggestion.
 """
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import NoReturn, Optional
 from fastapi import HTTPException
 
 
@@ -37,7 +37,7 @@ ERRORS: dict[str, GBError] = {
 }
 
 
-def raise_gb(code: str, status: int = 400, detail_override: Optional[str] = None) -> None:
+def raise_gb(code: str, status: int = 400, detail_override: Optional[str] = None) -> NoReturn:
     err = ERRORS[code]
     raise HTTPException(
         status_code=status,
