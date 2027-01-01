@@ -269,6 +269,27 @@ def test_get_snapshot_files_includes_unchanged_files_from_earlier_runs(db):
     } == {"invoice.xlsx", "report.xlsx"}
 
 
+def test_subfolder_filters_on_path_segments_not_substrings(db):
+    run = db.create_run(full_backup=True)
+    for name, path in {
+        "ok": "/data/Docs/ok.txt",
+        "prefix": "/data/MyDocs/prefix.txt",
+        "suffix": "/data/Docs2/suffix.txt",
+    }.items():
+        db.record_file(run, {
+            "source_label": "Docs", "name": path.rsplit("/", 1)[-1],
+            "original_path": path, "size": 1, "xxhash": name,
+        }, f"/backup/{name}")
+    _finish_snapshot_run(db, run, "success")
+    snap = {r["original_path"] for r in db.get_snapshot_files(run, subfolder="Docs")}
+    assert snap == {"/data/Docs/ok.txt"}
+    run_files = {
+        r["original_path"]
+        for r in db.get_files(run, library="Docs", subfolder="Docs")
+    }
+    assert run_files == {"/data/Docs/ok.txt"}
+
+
 def test_get_snapshot_files_excludes_failed_cancelled_and_interrupted_runs(db):
     run_1 = db.create_run(full_backup=True)
     db.record_file(run_1, {
@@ -647,6 +668,23 @@ class TestRestoreDrills:
         # Should be a valid ISO timestamp
         from datetime import datetime
         datetime.fromisoformat(result)
+
+    def test_record_drill_result_keeps_failed_rows_out_of_completion(self, db):
+        first = db.record_drill_result(
+            kind="auto", status="success", files_checked=3, files_failed=0,
+            details={"run_id": 5},
+        )
+        assert first > 0
+        db.record_drill_result(
+            kind="auto", status="failed", files_checked=3, files_failed=2,
+            details={"errors": [{"file": "a.txt", "error": "hash mismatch"}]},
+        )
+        history = db.get_drill_history(limit=12)
+        assert history[0]["status"] == "failed"
+        assert history[0]["details"]["errors"][0]["file"] == "a.txt"
+        assert history[1]["status"] == "success"
+        assert db.get_last_drill_completion() == history[1]["completed_at"]
+        assert db.get_last_drill_result()["status"] == "failed"
 
     def test_get_drill_history(self, db):
         db.record_drill(notes="drill 1")

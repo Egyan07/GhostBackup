@@ -198,6 +198,13 @@ DEFAULTS: dict = {
         "debounce_seconds": 5,
         "cooldown_seconds": 30,
     },
+
+    "restore_drill": {
+        "enabled": True,
+        "interval_days": 30,
+        "files_count": 3,
+        "email_report": True,
+    },
 }
 
 
@@ -951,6 +958,30 @@ class ConfigManager:
     def watcher_cooldown_seconds(self) -> int:
         return self._data["watcher"]["cooldown_seconds"]
 
+    # ── Restore drill ─────────────────────────────────────────────────────────
+
+    @property
+    def restore_drill_enabled(self) -> bool:
+        return bool(self._data.get("restore_drill", {}).get("enabled", True))
+
+    @property
+    def restore_drill_interval_days(self) -> int:
+        value = self._data.get("restore_drill", {}).get("interval_days", 30)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 30
+        return max(1, min(365, value))
+
+    @property
+    def restore_drill_files_count(self) -> int:
+        value = self._data.get("restore_drill", {}).get("files_count", 3)
+        if isinstance(value, bool) or not isinstance(value, int):
+            return 3
+        return max(1, min(50, value))
+
+    @property
+    def restore_drill_email_report(self) -> bool:
+        return bool(self._data.get("restore_drill", {}).get("email_report", True))
+
     # ── Retention ─────────────────────────────────────────────────────────────
 
     @property
@@ -1158,6 +1189,17 @@ class ConfigManager:
         )
         if new_offline_enabled is True and not str(new_offline_path or "").strip():
             raise ValueError("offline_path is required when offline copy is enabled")
+        for bool_key in ("drill_enabled", "drill_email_report"):
+            if bool_key in updates and not isinstance(updates[bool_key], bool):
+                raise ValueError(f"{bool_key} must be true or false")
+        if "drill_interval_days" in updates:
+            v = updates["drill_interval_days"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 365):
+                raise ValueError("drill_interval_days must be an integer between 1 and 365")
+        if "drill_files_count" in updates:
+            v = updates["drill_files_count"]
+            if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= 50):
+                raise ValueError("drill_files_count must be an integer between 1 and 50")
 
     def update(self, updates: dict) -> List[str]:
         """
@@ -1209,6 +1251,10 @@ class ConfigManager:
             "console_agent_name":        ("console",     "agent_name"),
             "console_allow_http":        ("console",     "allow_http"),
             "console_interval_seconds":  ("console",     "interval_seconds"),
+            "drill_enabled":             ("restore_drill", "enabled"),
+            "drill_interval_days":       ("restore_drill", "interval_days"),
+            "drill_files_count":         ("restore_drill", "files_count"),
+            "drill_email_report":        ("restore_drill", "email_report"),
         }
         ignored = []
         for key, val in updates.items():

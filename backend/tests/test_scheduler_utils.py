@@ -229,3 +229,58 @@ class TestAutomaticVerify:
         s, syncer, _ = self._scheduler({"ran_at": datetime.now(timezone.utc).isoformat()})
         asyncio.run(s._verify_check())
         syncer.verify_backups.assert_not_called()
+
+
+class TestAutomaticRestoreDrillRun:
+    def _scheduler(self, *, enabled=True, last_drill=None, latest_run={"id": 1}):
+        from unittest.mock import AsyncMock, MagicMock
+        from scheduler import BackupScheduler
+
+        cfg = MagicMock()
+        cfg.timezone = "UTC"
+        cfg.restore_drill_enabled = enabled
+        cfg.restore_drill_interval_days = 30
+        cfg.restore_drill_files_count = 3
+        manifest = MagicMock()
+        manifest.get_last_drill_completion.return_value = last_drill
+        manifest.get_latest_successful_run.return_value = latest_run
+        syncer = MagicMock()
+        s = BackupScheduler(cfg, AsyncMock(), reporter=MagicMock())
+        s.set_manifest(manifest)
+        s.set_syncer(syncer)
+        return s, manifest, syncer
+
+    def test_runs_when_no_drill_and_a_successful_run_exists(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import scheduler as scheduler_mod
+
+        s, manifest, syncer = self._scheduler(last_drill=None)
+        claimed = []
+        with (
+            patch.object(scheduler_mod, "claim_drill", lambda kind: claimed.append(kind) or True),
+            patch.object(
+                scheduler_mod, "run_drill_job",
+                AsyncMock(return_value={"status": "success"}),
+            ) as run_job,
+        ):
+            asyncio.run(s._restore_drill_run())
+        assert claimed == ["auto"]
+        assert run_job.await_count == 1
+        assert run_job.await_args.kwargs["kind"] == "auto"
+
+    def test_skips_when_disabled_or_recent_or_without_runs(self):
+        from datetime import datetime, timezone
+        from unittest.mock import AsyncMock, patch
+        import scheduler as scheduler_mod
+
+        with patch.object(scheduler_mod, "run_drill_job", AsyncMock()) as run_job:
+            s, _, _ = self._scheduler(enabled=False)
+            asyncio.run(s._restore_drill_run())
+            s, _, _ = self._scheduler(
+                last_drill=datetime.now(timezone.utc).isoformat()
+            )
+            asyncio.run(s._restore_drill_run())
+            s, _, _ = self._scheduler(last_drill=None, latest_run=None)
+            asyncio.run(s._restore_drill_run())
+        run_job.assert_not_awaited()

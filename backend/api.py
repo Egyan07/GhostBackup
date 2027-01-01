@@ -21,7 +21,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional, cast
 
@@ -57,7 +57,13 @@ from ransomware import (
     resume_backups,
     security_status,
 )
-from reporter import Reporter, AlertLevel, build_health_report_html
+from reporter import (
+    Reporter,
+    AlertLevel,
+    build_drill_report_html,
+    build_health_report_html,
+)
+from restore_drill import claim_drill, get_state as drill_get_state, run_drill_job
 from network_target import (
     NetworkTargetError,
     is_unc_path,
@@ -72,6 +78,7 @@ from vss import ShadowSession, cleanup_stale_snapshots, vss_status
 import console_agent
 import snapshots
 from errors import raise_gb
+from utils import path_has_subfolder
 
 logging.basicConfig(
     level=logging.INFO,
@@ -431,7 +438,15 @@ async def lifespan(app: FastAPI):
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
-app = FastAPI(title="GhostBackup API", version="4.2.1", lifespan=lifespan)
+_DOCS_ENABLED = os.getenv("GHOSTBACKUP_ENABLE_DOCS") == "1"
+app = FastAPI(
+    title="GhostBackup API",
+    version="4.2.1",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
 
 app.state.limiter = _limiter
 app.add_exception_handler(RateLimitExceeded, lambda req, exc: Response(
@@ -454,10 +469,13 @@ app.add_middleware(
 async def auth_middleware(request: Request, call_next):
     """
     Validates X-API-Key against GHOSTBACKUP_API_TOKEN.
-    /health and /docs are public so Electron can poll before the UI is shown.
+    /health is public so Electron can poll before the UI is shown. /docs and
+    /openapi.json exist only when GHOSTBACKUP_ENABLE_DOCS=1.
     Falls through in development when no token is configured.
     """
-    if request.url.path in ("/health", "/docs", "/openapi.json"):
+    if request.url.path == "/health" or (
+        _DOCS_ENABLED and request.url.path in ("/docs", "/openapi.json")
+    ):
         return await call_next(request)
 
     # CORS preflight — must pass through so CORSMiddleware can add the headers
@@ -533,6 +551,10 @@ class ConfigUpdateRequest(BaseModel):
     compression_level:         Optional[int]       = None
     exclude_patterns:          Optional[list[str]] = None
     watcher_enabled:           Optional[bool]      = None
+    drill_enabled:             Optional[bool]      = None
+    drill_interval_days:       Optional[int]       = None
+    drill_files_count:         Optional[int]       = None
+    drill_email_report:        Optional[bool]      = None
     circuit_breaker_threshold: Optional[float]     = None
 
 
@@ -594,6 +616,10 @@ class CloudRestoreRequest(BaseModel):
     overwrite:         bool = False
     use_original_path: bool = False
     mode:              Literal["snapshot", "changed"] = "snapshot"
+
+
+class DrillRunRequest(BaseModel):
+    files_count: Optional[int] = None
 
 
 class SiteRequest(BaseModel):
@@ -880,7 +906,7 @@ async def start_image_job(
             "Backups are paused after a possible ransomware attack. Check your files, "
             "then click Resume backups in Settings.",
         )
-    if _get_active_run_snapshot() is not None:
+    if _run_is_active():
         raise HTTPException(409, "A backup run is active. Try the image again after it ends.")
     if not _claim_image_job():
         raise HTTPException(409, "An image job is already running")
@@ -1881,7 +1907,8 @@ async def _backup_manifest_to_ssd(
     """
     cfg      = cfg      or _config
     manifest = manifest or _manifest
-    assert cfg is not None and manifest is not None
+    if cfg is None or manifest is None:
+        return
     if not cfg.ssd_path:
         return
     try:
@@ -2265,7 +2292,7 @@ async def restore_from_cloud(
         loader = cloud.get_files if req.mode == "changed" else cloud.get_snapshot_files
         files = await asyncio.to_thread(loader, req.run_id, req.library)
         if req.subfolder:
-            files = [f for f in files if req.subfolder in str(f.get("original_path", ""))]
+            files = [f for f in files if path_has_subfolder(f.get("original_path", ""), req.subfolder)]
         if req.paths is not None:
             wanted = set(req.paths)
             files = [f for f in files if f.get("original_path") in wanted]
@@ -2307,7 +2334,8 @@ async def restore_from_cloud(
                     "exists": bool(original) and Path(original).exists(),
                 })
         else:
-            assert dest_root is not None
+            if dest_root is None:
+                raise_gb("GB-E042")
             preview = [
                 {
                     "name": f["name"],
@@ -2722,8 +2750,10 @@ async def update_config(req: ConfigUpdateRequest,
     ):
         scheduler.reschedule(cfg.schedule_time, cfg.timezone)
     global _syncer
-    assert _manifest is not None
-    _syncer = LocalSyncer(cfg, _manifest)
+    if _manifest is not None:
+        _syncer = LocalSyncer(cfg, _manifest)
+        if scheduler:
+            scheduler.set_syncer(_syncer)
     if not service_owns_background:
         if watcher_enabled is True and watcher and not watcher.is_running:
             if cfg.get_enabled_sources():
@@ -2865,7 +2895,8 @@ async def restore(request: Request, req: RestoreRequest, background_tasks: Backg
                     "exists": bool(original) and Path(original).exists(),
                 })
         else:
-            assert dest_root is not None
+            if dest_root is None:
+                raise_gb("GB-E042")
             preview = [
                 {"name": f["name"], "size": f.get("size", 0),
                  "path": f["backup_path"],
@@ -2941,8 +2972,10 @@ async def verify_backups(request: Request,
         raise_gb("GB-E060", 409)
 
     active_syncer = syncer or _syncer
-    assert active_syncer is not None
-    assert _reporter is not None
+    if active_syncer is None:
+        raise HTTPException(400, "Backup syncer is not ready")
+    if _reporter is None:
+        raise HTTPException(400, "Reporter is not ready")
     result = await run_verification(active_syncer, manifest, _reporter, source_label)
     logger.info(f"Verification done — {result}")
     return {
@@ -3197,26 +3230,128 @@ async def dismiss_all_alerts(reporter: Reporter = Depends(get_reporter)):
     return {"dismissed": count, "unread_count": 0}
 
 
-@app.get("/settings/drill-status")
-async def drill_status(manifest: ManifestDB = Depends(get_manifest)):
+def _drill_status_payload(cfg: ConfigManager, manifest: ManifestDB) -> dict:
+    raw_interval = getattr(cfg, "restore_drill_interval_days", 30)
+    if isinstance(raw_interval, bool) or not isinstance(raw_interval, int):
+        interval = 30
+    else:
+        interval = max(1, min(365, raw_interval))
+    raw_count = getattr(cfg, "restore_drill_files_count", 3)
+    if isinstance(raw_count, bool) or not isinstance(raw_count, int):
+        files_count = 3
+    else:
+        files_count = max(1, min(50, raw_count))
     last = manifest.get_last_drill_completion()
-    history = manifest.get_drill_history(limit=12)
+    if not isinstance(last, str):
+        last = None
     days_since = None
     next_due = None
     if last:
-        from datetime import timedelta
         last_dt = datetime.fromisoformat(last)
         if last_dt.tzinfo is None:
             last_dt = last_dt.replace(tzinfo=timezone.utc)
-        days_since = (datetime.now(timezone.utc) - last_dt).days
-        next_due = (last_dt + timedelta(days=30)).isoformat()
+        days_since = max(0, (datetime.now(timezone.utc) - last_dt).days)
+        next_due = (last_dt + timedelta(days=interval)).isoformat()
+    history = manifest.get_drill_history(limit=12)
+    if not isinstance(history, list):
+        history = []
+    last_result = manifest.get_last_drill_result()
+    if not isinstance(last_result, dict):
+        last_result = None
+    state = drill_get_state()
     return {
+        "enabled": bool(getattr(cfg, "restore_drill_enabled", True)),
+        "interval_days": interval,
+        "files_count": files_count,
+        "email_report": bool(getattr(cfg, "restore_drill_email_report", True)),
+        "running": bool(state.get("running")),
+        "state": state,
         "last_completed": last,
+        "last_result": last_result,
         "days_since_last": days_since,
         "next_due": next_due,
-        "overdue": days_since is not None and days_since >= 30,
+        "overdue": bool(days_since is not None and days_since >= interval),
         "history": history,
     }
+
+
+@app.get("/drills/status")
+@app.get("/settings/drill-status")
+async def drill_status(cfg: ConfigManager = Depends(provide_config),
+                       manifest: ManifestDB = Depends(get_manifest)):
+    return _drill_status_payload(cfg, manifest)
+
+
+async def _run_drill_background(
+    cfg: ConfigManager,
+    manifest: ManifestDB,
+    syncer: LocalSyncer,
+    reporter: Optional[Reporter],
+    kind: str,
+    files_count: Optional[int],
+) -> None:
+    try:
+        await run_drill_job(
+            cfg, manifest, syncer, reporter, kind=kind, files_count=files_count
+        )
+    except Exception:
+        pass
+
+
+@app.post("/drills/run")
+@_limiter.limit("5/minute")
+async def run_drill_now(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    req: Optional[DrillRunRequest] = None,
+    cfg: ConfigManager = Depends(provide_config),
+    manifest: ManifestDB = Depends(get_manifest),
+    syncer: Optional[LocalSyncer] = Depends(get_syncer),
+    reporter: Optional[Reporter] = Depends(get_reporter),
+):
+    if syncer is None:
+        raise HTTPException(400, "Backup syncer is not ready")
+    if _run_is_active():
+        raise HTTPException(409, "A backup run is active. Try the drill again after it ends.")
+    if _restore_active:
+        raise HTTPException(409, "A restore operation is already in progress")
+    if is_backups_paused(manifest):
+        raise HTTPException(
+            409,
+            "Backups are paused after a possible ransomware attack. Check your files, "
+            "then click Resume backups in Settings.",
+        )
+    files_count = req.files_count if req is not None else None
+    if files_count is not None and not (1 <= files_count <= 50):
+        raise HTTPException(400, "files_count must be between 1 and 50")
+    if not claim_drill("manual"):
+        raise HTTPException(409, "A restore drill is already running")
+    background_tasks.add_task(
+        _run_drill_background, cfg, manifest, syncer, reporter, "manual", files_count
+    )
+    return {"message": "Restore drill started", "running": True}
+
+
+@app.get("/drills/report")
+async def drill_report(cfg: ConfigManager = Depends(provide_config),
+                       manifest: ManifestDB = Depends(get_manifest)):
+    """Restore drill report as a print-ready HTML page, saved to PDF by the app."""
+    history = manifest.get_drill_history(limit=30)
+    if not isinstance(history, list):
+        history = []
+    last = manifest.get_last_drill_completion()
+    meta = {
+        "version": app.version,
+        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "schedule": f"Daily at {cfg.schedule_time} ({cfg.timezone})",
+        "ssd_path": cfg.ssd_path or "Not set",
+        "interval_days": getattr(cfg, "restore_drill_interval_days", 30),
+        "files_count": getattr(cfg, "restore_drill_files_count", 3),
+        "last_completed": last if isinstance(last, str) else None,
+    }
+    return Response(
+        content=build_drill_report_html(history, meta), media_type="text/html"
+    )
 
 
 if __name__ == "__main__":

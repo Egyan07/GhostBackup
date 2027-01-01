@@ -332,6 +332,40 @@ class TestSendEmail:
             assert "SMTP" in mock_send.call_args[0][0] or "Test" in mock_send.call_args[0][0]
 
 
+def test_alert_email_escapes_html():
+    cfg = _make_config()
+    r = Reporter(cfg)
+    with patch.object(r, "_send_email") as mock_send:
+        asyncio.run(r._send_alert_email(
+            "<b>Title</b>", "<script>alert(1)</script>", "error", 3
+        ))
+    body_html = mock_send.call_args[0][1]
+    assert "<script>" not in body_html
+    assert "&lt;script&gt;" in body_html
+    assert "&lt;b&gt;Title&lt;/b&gt;" in body_html
+
+
+def test_run_email_escapes_library_and_error_html():
+    cfg = _make_config()
+    r = Reporter(cfg)
+    html = r._build_run_email_html({
+        "status": "partial",
+        "run_id": 7,
+        "started_at": "2026-01-01T00:00:00",
+        "finished_at": "2026-01-01T00:01:00",
+        "files_transferred": 1,
+        "files_failed": 1,
+        "bytes_transferred": 10,
+        "libraries": {
+            "<img src=x>": {"status": "failed", "files_transferred": 1, "files_failed": 1}
+        },
+        "errors": [{"file": "<script>x</script>", "error": "<b>bad</b>"}],
+    })
+    assert "<script>" not in html
+    assert "<img src=x>" not in html
+    assert "&lt;img src=x&gt;" in html
+
+
 # ── build_health_report_html ─────────────────────────────────────────────────
 
 class TestHealthReport:

@@ -15,6 +15,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from config import ConfigManager
+from restore_drill import claim_drill, run_drill_job
 
 logger = logging.getLogger("scheduler")
 
@@ -23,6 +24,7 @@ WATCHDOG_JOB_ID = "ghostbackup_watchdog"
 MISSED_JOB_ID   = "ghostbackup_missed_check"
 DRILL_JOB_ID    = "ghostbackup_drill_check"
 VERIFY_JOB_ID   = "ghostbackup_verify_check"
+RESTORE_DRILL_JOB_ID = "ghostbackup_restore_drill"
 
 MISSED_BACKUP_HOURS = 36
 
@@ -104,6 +106,7 @@ class BackupScheduler:
         self._schedule_missed_backup_check()
         self._schedule_drill_check()
         self._schedule_verify_check()
+        self._schedule_restore_drill_run()
         self._sched.start()
         self._running = True
         logger.info(
@@ -401,6 +404,50 @@ class BackupScheduler:
 
         except Exception as e:
             logger.error(f"Restore drill check error: {e}")
+
+    # ── Automatic restore drill ───────────────────────────────────────────────
+
+    def _schedule_restore_drill_run(self) -> None:
+        self._sched.add_job(
+            self._restore_drill_run,
+            trigger="interval",
+            hours=1,
+            id=RESTORE_DRILL_JOB_ID,
+            name="GhostBackup Automatic Restore Drill",
+            replace_existing=True,
+            next_run_time=datetime.now(timezone.utc) + timedelta(minutes=3),
+        )
+
+    async def _restore_drill_run(self) -> None:
+        """Run a test restore when the configured interval has passed."""
+        if not self._syncer or not self._manifest_ref:
+            return
+        try:
+            cfg = self._config
+            if not bool(getattr(cfg, "restore_drill_enabled", True)):
+                return
+            interval_days = getattr(cfg, "restore_drill_interval_days", 30)
+            if isinstance(interval_days, bool) or not isinstance(interval_days, int):
+                interval_days = 30
+            interval_days = max(1, min(365, interval_days))
+            last = self._manifest_ref.get_last_drill_completion()
+            if isinstance(last, str) and last:
+                last_dt = datetime.fromisoformat(last)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if datetime.now(timezone.utc) - last_dt < timedelta(days=interval_days):
+                    return
+            elif self._manifest_ref.get_latest_successful_run() is None:
+                return
+            if not claim_drill("auto"):
+                return
+            result = await run_drill_job(
+                cfg, self._manifest_ref, self._syncer, self._reporter, kind="auto"
+            )
+            if isinstance(result, dict) and result.get("status") == "success":
+                self._drill_alerted_level = None
+        except Exception as e:
+            logger.error(f"Automatic restore drill error: {e}")
 
     # ── Automatic integrity verify ────────────────────────────────────────────
 

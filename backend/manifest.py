@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from utils import fmt_bytes as _fmt_bytes, fmt_duration as _fmt_duration
+from utils import fmt_bytes as _fmt_bytes, fmt_duration as _fmt_duration, path_has_subfolder
 
 logger = logging.getLogger("manifest")
 
@@ -75,7 +75,7 @@ class ManifestDB:
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
-    _SCHEMA_VERSION = 11
+    _SCHEMA_VERSION = 12
 
     def _migrate(self) -> None:
         with self._lock:
@@ -375,6 +375,26 @@ class ManifestDB:
                 self._conn.execute("UPDATE schema_version SET version = 11")
                 self._conn.commit()
                 logger.info("DB migrated to schema v11 (source baselines)")
+                current = 11
+
+            if current < 12:
+                # v12: record automatic restore drill results and details
+                for ddl in (
+                    "ALTER TABLE restore_drills ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'",
+                    "ALTER TABLE restore_drills ADD COLUMN status TEXT NOT NULL DEFAULT 'success'",
+                    "ALTER TABLE restore_drills ADD COLUMN files_checked INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE restore_drills ADD COLUMN files_failed INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE restore_drills ADD COLUMN files_skipped INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE restore_drills ADD COLUMN duration_seconds INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE restore_drills ADD COLUMN details TEXT",
+                ):
+                    try:
+                        self._conn.execute(ddl)
+                    except Exception:
+                        pass  # column may already exist
+                self._conn.execute("UPDATE schema_version SET version = 12")
+                self._conn.commit()
+                logger.info("DB migrated to schema v12 (restore drill results)")
 
     # ── WAL maintenance ────────────────────────────────────────────────────────
 
@@ -971,8 +991,44 @@ class ManifestDB:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO restore_drills (due_date, completed_at, restore_run_id, notes) VALUES (?, ?, ?, ?)",
+                "INSERT INTO restore_drills (due_date, completed_at, restore_run_id, notes, kind, status) "
+                "VALUES (?, ?, ?, ?, 'restore', 'success')",
                 (now, now, restore_run_id, notes),
+            )
+            self._conn.commit()
+            return cur.lastrowid
+
+    def record_drill_result(
+        self,
+        *,
+        kind: str,
+        status: str,
+        files_checked: int = 0,
+        files_failed: int = 0,
+        files_skipped: int = 0,
+        duration_seconds: int = 0,
+        details: Optional[dict] = None,
+        restore_run_id: Optional[int] = None,
+        notes: str = "",
+    ) -> Optional[int]:
+        """Record an automatic or manual drill result.
+
+        A failed drill keeps completed_at NULL so it does not reset the
+        compliance reminder that counts from the last successful drill.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        completed_at = now if status == "success" else None
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO restore_drills "
+                "(due_date, completed_at, restore_run_id, notes, kind, status, "
+                " files_checked, files_failed, files_skipped, duration_seconds, details) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    now, completed_at, restore_run_id, notes, kind, status,
+                    files_checked, files_failed, files_skipped, duration_seconds,
+                    json.dumps(details or {}),
+                ),
             )
             self._conn.commit()
             return cur.lastrowid
@@ -985,13 +1041,29 @@ class ManifestDB:
             ).fetchone()
         return row["completed_at"] if row else None
 
+    def get_last_drill_result(self) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM restore_drills ORDER BY due_date DESC, id DESC LIMIT 1"
+            ).fetchone()
+        return self._drill_row(row) if row else None
+
     def get_drill_history(self, limit: int = 12) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM restore_drills ORDER BY completed_at DESC, id DESC LIMIT ?",
+                "SELECT * FROM restore_drills ORDER BY due_date DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [self._drill_row(r) for r in rows]
+
+    @staticmethod
+    def _drill_row(row: Any) -> dict:
+        item = dict(row)
+        try:
+            item["details"] = json.loads(item.get("details") or "{}")
+        except (TypeError, ValueError):
+            item["details"] = {}
+        return item
 
     # ── Logging ───────────────────────────────────────────────────────────────
 
@@ -1052,13 +1124,7 @@ class ManifestDB:
     def get_files(self, run_id: int, library: Optional[str] = None,
                   subfolder: Optional[str] = None) -> list[dict]:
         with self._lock:
-            if library and subfolder:
-                rows = self._conn.execute(
-                    "SELECT * FROM files WHERE run_id = ? AND source_label = ? "
-                    "AND original_path LIKE ? ESCAPE '\\'",
-                    (run_id, library, f"%{_escape_like(subfolder)}%"),
-                ).fetchall()
-            elif library:
+            if library:
                 rows = self._conn.execute(
                     "SELECT * FROM files WHERE run_id = ? AND source_label = ?",
                     (run_id, library),
@@ -1067,7 +1133,13 @@ class ManifestDB:
                 rows = self._conn.execute(
                     "SELECT * FROM files WHERE run_id = ?", (run_id,)
                 ).fetchall()
-        return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+        if subfolder:
+            result = [
+                r for r in result
+                if path_has_subfolder(r.get("original_path", ""), subfolder)
+            ]
+        return result
 
     def get_snapshot_files(self, run_id: int, library: Optional[str] = None,
                            subfolder: Optional[str] = None) -> list[dict]:
@@ -1081,9 +1153,6 @@ class ManifestDB:
         if library:
             where.append("f.source_label = ?")
             params.append(library)
-        if subfolder:
-            where.append("instr(f.original_path, ?) > 0")
-            params.append(subfolder)
         sql = (
             "SELECT f.* FROM files f "
             "WHERE f.id = ("
@@ -1099,7 +1168,13 @@ class ManifestDB:
         sql += " ORDER BY f.source_label, f.original_path"
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
-        return [dict(r) for r in rows]
+        result = [dict(r) for r in rows]
+        if subfolder:
+            result = [
+                r for r in result
+                if path_has_subfolder(r.get("original_path", ""), subfolder)
+            ]
+        return result
 
     def get_snapshot_library_summary(self, run_id: int) -> dict[str, dict]:
         """Return per-library file counts and sizes for the snapshot at run_id."""

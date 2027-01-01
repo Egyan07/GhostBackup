@@ -485,6 +485,13 @@ class TestConfigValidation:
         assert r.status_code == 200
         assert c._cfg.max_file_size_bytes == 1024 * 1024 ** 3
 
+    def test_config_update_gives_scheduler_the_new_syncer(self, real_config_client):
+        c = real_config_client
+        c._api._scheduler.set_syncer.reset_mock()
+        r = c.patch("/config", json={"concurrency": 2})
+        assert r.status_code == 200
+        c._api._scheduler.set_syncer.assert_called_once_with(c._api._syncer)
+
     def test_mixed_valid_and_invalid_config_update_is_atomic(self, real_config_client):
         c = real_config_client
         r = c.patch("/config", json={"concurrency": 8, "timezone": "Mars/Phobos"})
@@ -776,16 +783,107 @@ class TestVerify:
         client._api._active_run = {"status": "running"}
         assert client.post("/verify").status_code == 409
 
-    def test_verify_accepted_when_idle(self, client):
-        client._api._active_run = None
-        r = client.post("/verify")
-        assert r.status_code == 200
-        data = r.json()
-        assert "verified" in data
-        assert "failed" in data
-        assert "missing" in data
+    def test_verify_accepted_when_idle(self, client):
+        client._api._active_run = None
+        r = client.post("/verify")
+        assert r.status_code == 200
+        data = r.json()
+        assert "verified" in data
+        assert "failed" in data
+        assert "missing" in data
+
+    def test_verify_without_syncer_returns_400(self, client):
+        client._api._active_run = None
+        old_syncer = client._api._syncer
+        client._api._syncer = None
+        try:
+            r = client.post("/verify")
+            assert r.status_code == 400
+            assert "not ready" in r.json()["detail"].lower()
+        finally:
+            client._api._syncer = old_syncer
 
 
+class TestRestoreDrills:
+    def test_drill_status_includes_schedule(self, client):
+        import api as api_module
+        api_module._manifest.get_drill_history.return_value = []
+        api_module._manifest.get_last_drill_result.return_value = None
+        r = client.get("/drills/status")
+        assert r.status_code == 200
+        data = r.json()
+        assert "interval_days" in data
+        assert "files_count" in data
+        assert "running" in data
+        assert "history" in data
+
+    def test_run_drill_starts_and_records_result(self, client):
+        import api as api_module
+        api_module._active_run = None
+        api_module._manifest.get_last_drill_completion.return_value = None
+        api_module._manifest.get_latest_successful_run.return_value = {"id": 5}
+        api_module._manifest.get_snapshot_files.return_value = [
+            {
+                "source_label": "Docs", "name": "a.txt",
+                "backup_path": "/ssd/a.txt", "size": 2, "xxhash": "hh",
+            }
+        ]
+        api_module._manifest.record_drill_result.return_value = 3
+        api_module._syncer.restore_files.return_value = {
+            "restored": 1, "failed": 0, "skipped": 0, "errors": [],
+        }
+        r = client.post("/drills/run", json={"files_count": 1})
+        assert r.status_code == 200, r.text
+        assert r.json()["running"] is True
+        api_module._manifest.record_drill_result.assert_called_once()
+        assert api_module._manifest.record_drill_result.call_args.kwargs["status"] == "success"
+        from restore_drill import get_state
+        assert get_state()["running"] is False
+
+    def test_run_drill_rejected_while_backup_runs(self, client):
+        import api as api_module
+        api_module._active_run = {"status": "running"}
+        try:
+            r = client.post("/drills/run", json={})
+            assert r.status_code == 409
+        finally:
+            api_module._active_run = None
+
+    def test_run_drill_rejects_bad_files_count(self, client):
+        import api as api_module
+        api_module._active_run = None
+        r = client.post("/drills/run", json={"files_count": 99})
+        assert r.status_code == 400
+
+    def test_drill_report_returns_html(self, client):
+        import api as api_module
+        api_module._manifest.get_drill_history.return_value = [
+            {
+                "id": 1, "due_date": "2027-01-01T04:00:00+00:00",
+                "completed_at": "2027-01-01T04:00:00+00:00",
+                "kind": "auto", "status": "success",
+                "files_checked": 3, "files_failed": 0, "notes": "drill ok",
+            }
+        ]
+        api_module._manifest.get_last_drill_completion.return_value = (
+            "2027-01-01T04:00:00+00:00"
+        )
+        r = client.get("/drills/report")
+        assert r.status_code == 200
+        assert "text/html" in r.headers["content-type"]
+        assert "Restore Drill Report" in r.text
+        assert "drill ok" in r.text
+
+    def test_drill_settings_saved_through_config_patch(self, real_config_client):
+        c = real_config_client
+        r = c.patch("/config", json={"drill_interval_days": 14, "drill_files_count": 4})
+        assert r.status_code == 200
+        assert c._cfg.restore_drill_interval_days == 14
+        assert c._cfg.restore_drill_files_count == 4
+        bad = c.patch("/config", json={"drill_interval_days": 0})
+        assert bad.status_code == 400
+
+
 # ── /watcher ───────────────────────────────────────────────────────────────────
 
 class TestWatcher:

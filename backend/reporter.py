@@ -377,6 +377,8 @@ class Reporter:
         icon   = _LEVEL_ICONS.get(level, "•")
         tag    = f" · Run #{run_id}" if run_id else ""
         subject = f"[GhostBackup {level.upper()}] {title}{tag}"
+        html_title = _html.escape(str(title))
+        html_body = _html.escape(str(body))
         ts      = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         html = f"""<!DOCTYPE html><html><body style="font-family:'Segoe UI',Arial,sans-serif;background:#0e0f11;color:#e8eaf0;padding:0;margin:0">
 <div style="max-width:560px;margin:32px auto;background:#13141a;border:1px solid #1e2030;border-radius:12px;overflow:hidden">
@@ -385,8 +387,8 @@ class Reporter:
   </div>
   <div style="padding:20px 24px;border-left:4px solid {colour}">
     <div style="font-size:11px;font-weight:600;color:{colour};text-transform:uppercase;letter-spacing:1px;margin-bottom:6px">{icon} {level.upper()} ALERT{tag}</div>
-    <div style="font-size:18px;font-weight:700;color:#f0f1f5;margin-bottom:8px">{title}</div>
-    <div style="font-size:14px;color:#8b8fa8;line-height:1.6">{body}</div>
+    <div style="font-size:18px;font-weight:700;color:#f0f1f5;margin-bottom:8px">{html_title}</div>
+    <div style="font-size:14px;color:#8b8fa8;line-height:1.6">{html_body}</div>
   </div>
   <div style="padding:14px 24px;border-top:1px solid #1e2030">
     <div style="font-size:11px;color:#555872;font-family:monospace">{ts}</div>
@@ -397,6 +399,44 @@ class Reporter:
             await asyncio.to_thread(self._send_email, subject, html, plain)
         except Exception as e:
             logger.error(f"Alert email failed: {e}")
+
+    # ── Restore drill report ──────────────────────────────────────────────────
+
+    async def send_drill_report(self, result: dict, cfg=None) -> None:
+        status = str(result.get("status") or "unknown")
+        ok = status == "success"
+        title = (
+            f"Restore drill passed — {result.get('files_checked', 0)} files verified"
+            if ok else
+            f"Restore drill failed — {result.get('files_failed', 0)} of "
+            f"{result.get('files_checked', 0)} files failed"
+        )
+        body = str(result.get("notes") or title)
+        self.alerts.add("info" if ok else "error", title, body)
+        if self._notify_cb:
+            try:
+                await self._notify_cb(title, body)
+            except Exception:
+                pass
+        email_enabled = (
+            True if cfg is None
+            else bool(getattr(cfg, "restore_drill_email_report", True))
+        )
+        if not email_enabled or not self._config.smtp_recipients:
+            return
+        html = _build_drill_email_html(result)
+        plain = (
+            f"{title}\n{body}\n"
+            f"Files checked: {result.get('files_checked', 0)}\n"
+            f"Failed: {result.get('files_failed', 0)}\n"
+            f"Skipped: {result.get('files_skipped', 0)}\n"
+            f"Duration: {result.get('duration_seconds', 0)}s"
+        )
+        subject = f"[GhostBackup] Restore drill — {status.upper()}"
+        try:
+            await asyncio.to_thread(self._send_email, subject, html, plain)
+        except Exception as e:
+            logger.error(f"Restore drill email failed: {e}")
 
     # ── Specific alert helpers ────────────────────────────────────────────────
 
@@ -485,9 +525,9 @@ class Reporter:
 
     def _build_run_email_html(self, run: dict) -> str:
         status     = run.get("status", "unknown")
-        run_id     = run.get("run_id", "?")
-        started    = run.get("started_at",  "")[:19].replace("T", " ")
-        finished   = run.get("finished_at", "")[:19].replace("T", " ")
+        run_id     = _html.escape(str(run.get("run_id", "?")))
+        started    = _html.escape(run.get("started_at", "")[:19].replace("T", " "))
+        finished   = _html.escape(run.get("finished_at", "")[:19].replace("T", " "))
         files_ok   = run.get("files_transferred", 0)
         files_fail = run.get("files_failed", 0)
         bytes_tx   = _fmt_bytes(run.get("bytes_transferred", 0))
@@ -505,8 +545,8 @@ class Reporter:
         _status_colours = {"success": "#34d399", "partial": "#fbbf24", "failed": "#f87171"}
         lib_rows = "".join(
             '<tr>'
-            f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:#f0f1f5;font-weight:500">{lib_name}</td>'
-            f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:{_status_colours.get(lib_data.get("status",""), "#8b8fa8")};font-weight:600;font-size:11px;text-transform:uppercase">{lib_data.get("status", "unknown")}</td>'
+            f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:#f0f1f5;font-weight:500">{_html.escape(str(lib_name))}</td>'
+            f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:{_status_colours.get(lib_data.get("status",""), "#8b8fa8")};font-weight:600;font-size:11px;text-transform:uppercase">{_html.escape(str(lib_data.get("status", "unknown")))}</td>'
             f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:#8b8fa8;font-family:monospace">{lib_data.get("files_transferred", 0)}</td>'
             f'<td style="padding:10px 14px;border-bottom:1px solid #1e2030;color:{"#f87171" if lib_data.get("files_failed") else "#555872"};font-family:monospace">{lib_data.get("files_failed", 0)}</td>'
             '</tr>'
@@ -519,7 +559,7 @@ class Reporter:
             suffix = " (retry succeeded)" if e.get("retry_succeeded") else ""
             err_parts.append(
                 f'<li style="color:#f87171;margin-bottom:5px;font-size:12px;font-family:monospace">'
-                f'<span style="color:#8b8fa8">{e.get("file","?")}</span> — {detail}{suffix}'
+                f'<span style="color:#8b8fa8">{_html.escape(str(e.get("file", "?")))}</span> — {_html.escape(str(detail))}{_html.escape(suffix)}'
                 f'</li>'
             )
         err_items = "".join(err_parts)
@@ -652,6 +692,46 @@ def _status_chip(status: str) -> str:
     return (
         f'<span class="status {tone}"><span class="sdot"></span>'
         f'{_html.escape(status.upper())}</span>'
+    )
+
+
+def _build_drill_email_html(result: dict) -> str:
+    esc = _html.escape
+    status = str(result.get("status") or "unknown")
+    ok = status == "success"
+    colour = "#34d399" if ok else "#f87171"
+    ts = esc(str(result.get("checked_at") or "")[:19].replace("T", " "))
+    errors = result.get("errors") or []
+    err_rows = "".join(
+        '<li style="color:#f87171;margin-bottom:5px;font-size:12px;font-family:monospace">'
+        f'{esc(str(e.get("file") or "file"))} — {esc(str(e.get("error") or "failed"))}</li>'
+        for e in errors[:10] if isinstance(e, dict)
+    )
+    err_html = (
+        f'<ul style="margin:10px 0 0;padding-left:16px">{err_rows}</ul>'
+        if err_rows else ""
+    )
+    return (
+        '<!DOCTYPE html><html><body style="font-family:\'Segoe UI\',Arial,sans-serif;'
+        'background:#0e0f11;color:#e8eaf0;padding:0;margin:0">'
+        '<div style="max-width:560px;margin:32px auto;background:#13141a;'
+        'border:1px solid #1e2030;border-radius:12px;overflow:hidden">'
+        '<div style="background:#1a1d26;padding:20px 24px;border-bottom:1px solid #1e2030">'
+        '<div style="font-size:16px;font-weight:700;color:#f0f1f5">GhostBackup</div></div>'
+        f'<div style="padding:20px 24px;border-left:4px solid {colour}">'
+        f'<div style="font-size:11px;font-weight:600;color:{colour};text-transform:uppercase;'
+        f'letter-spacing:1px;margin-bottom:6px">Restore drill · {esc(status.upper())}</div>'
+        f'<div style="font-size:18px;font-weight:700;color:#f0f1f5;margin-bottom:8px">'
+        f'{esc(str(result.get("notes") or "Restore drill"))}</div>'
+        f'<div style="font-size:14px;color:#8b8fa8;line-height:1.6">'
+        f'Files checked: {esc(str(result.get("files_checked", 0)))} · '
+        f'Failed: {esc(str(result.get("files_failed", 0)))} · '
+        f'Skipped: {esc(str(result.get("files_skipped", 0)))} · '
+        f'Duration: {esc(str(result.get("duration_seconds", 0)))}s</div>'
+        f'{err_html}'
+        '</div><div style="padding:14px 24px;border-top:1px solid #1e2030">'
+        f'<div style="font-size:11px;color:#555872;font-family:monospace">{ts}</div>'
+        '</div></div></body></html>'
     )
 
 
@@ -845,6 +925,133 @@ def build_health_report_html(runs: list[dict], meta: dict) -> str:
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
         '<title>GhostBackup Health Report</title>'
+        f'<style>{_report_font_css()}{_HEALTH_REPORT_CSS}</style></head>'
+        f'<body>{body}</body></html>'
+    )
+
+
+def build_drill_report_html(history: list[dict], meta: dict) -> str:
+    """Build the self-contained restore drill report page printed to PDF."""
+    esc = _html.escape
+    rows_in = [r for r in (history or []) if isinstance(r, dict)]
+    last = rows_in[0] if rows_in else None
+    last_ok = meta.get("last_completed")
+    if last_ok:
+        verdict = "PASSED"
+        verdict_colour = "#22684a"
+        summary_line = (
+            f"Last successful restore drill: {esc(_fmt_report_time(str(last_ok)))} UTC."
+        )
+        if last and last.get("status") == "failed":
+            verdict = "ATTENTION"
+            verdict_colour = "#a02c25"
+            summary_line = (
+                f"Latest drill failed on "
+                f"{esc(_fmt_report_time(str(last.get('due_date') or '')))} UTC. "
+                f"Last successful drill: {esc(_fmt_report_time(str(last_ok)))} UTC."
+            )
+    elif last is not None:
+        verdict = "FAILED"
+        verdict_colour = "#a02c25"
+        summary_line = "No restore drill has passed yet."
+    else:
+        verdict = "NO DRILLS"
+        verdict_colour = "#7a857e"
+        summary_line = "No restore drill has been recorded yet."
+
+    rows = ""
+    for r in rows_in:
+        status = str(r.get("status") or "unknown")
+        details = r.get("details") if isinstance(r.get("details"), dict) else {}
+        errs = details.get("errors") if isinstance(details, dict) else []
+        reason = ""
+        if isinstance(errs, list) and errs:
+            first = errs[0] if isinstance(errs[0], dict) else {}
+            reason = f"{first.get('file') or ''} {first.get('error') or ''}".strip()
+        when = r.get("completed_at") or r.get("due_date") or ""
+        rows += (
+            "<tr>"
+            f'<td class="id">#{esc(str(r.get("id", "")))}</td>'
+            f'<td class="date">{esc(_fmt_report_time(str(when)))}</td>'
+            f'<td>{esc(str(r.get("kind") or "manual"))}</td>'
+            f'<td>{_status_chip(status)}</td>'
+            f'<td class="num">{esc(str(r.get("files_checked", 0)))}</td>'
+            f'<td class="num {"err-bad" if r.get("files_failed") else "err-zero"}">'
+            f'{esc(str(r.get("files_failed", 0)))}</td>'
+            f'<td>{esc(reason or str(r.get("notes") or ""))}</td>'
+            "</tr>"
+        )
+    if not rows:
+        rows = '<tr><td colspan="7" class="empty">No restore drills recorded yet</td></tr>'
+
+    generated = esc(str(meta.get("generated", "")))
+    version = esc(str(meta.get("version", "")))
+    version_note = f" · v{version}" if version else ""
+    interval = esc(str(meta.get("interval_days", 30)))
+    files_count = esc(str(meta.get("files_count", 3)))
+
+    def fact(label: str, value: str) -> str:
+        return (
+            f'<div class="fact"><div class="fact-label">{esc(label)}</div>'
+            f'<div class="fact-body"><div class="fact-value mono">{value}</div></div></div>'
+        )
+
+    body = (
+        '<header class="top">'
+        '<div class="brand"><span class="brand-name">GhostBackup</span></div>'
+        f'<div class="top-meta mono">Generated {generated}<br>'
+        f'Version <span class="ver">{version or "—"}</span></div>'
+        '</header>'
+        '<div class="head">'
+        '<div class="eyebrow">Restore assurance</div>'
+        '<h1>Restore Drill Report</h1>'
+        '<div class="status-line">'
+        f'<span class="status-dot" style="background:{verdict_colour}"></span>'
+        f'<span class="status-verdict" style="color:{verdict_colour}">{verdict}</span>'
+        f'<span>{summary_line}</span>'
+        '</div></div>'
+        '<section class="summary">'
+        '<div class="sum-item"><div class="sum-label">Drills shown</div>'
+        f'<div class="sum-value">{len(rows_in)}</div>'
+        '<div class="sum-sub">Latest history</div></div>'
+        '<div class="sum-item"><div class="sum-label">Passed</div>'
+        f'<div class="sum-value">{sum(1 for r in rows_in if r.get("status") == "success")}</div>'
+        '<div class="sum-sub">Hash checks OK</div></div>'
+        '<div class="sum-item"><div class="sum-label">Failed</div>'
+        f'<div class="sum-value">{sum(1 for r in rows_in if r.get("status") == "failed")}</div>'
+        '<div class="sum-sub">Needs attention</div></div>'
+        '<div class="sum-item"><div class="sum-label">Interval</div>'
+        f'<div class="sum-value small">Every {interval} days</div>'
+        f'<div class="sum-sub">{files_count} files per drill</div></div>'
+        '</section>'
+        '<div class="columns">'
+        '<section class="panel">'
+        '<div class="section-label"><span class="idx">01</span>Drill settings</div>'
+        + fact("Schedule", esc(str(meta.get("schedule", ""))))
+        + fact("Primary SSD", esc(str(meta.get("ssd_path", ""))))
+        + fact("Sample size", f"{files_count} files")
+        + '</section>'
+        '<section class="panel">'
+        '<div class="section-label"><span class="idx">02</span>Last passing drill</div>'
+        + fact("Completed", esc(_fmt_report_time(str(last_ok))) if last_ok else "None")
+        + '</section>'
+        '</div>'
+        '<section class="history">'
+        '<div class="section-label"><span class="idx">03</span>Drill history'
+        f'<span class="note">Last {len(rows_in)} drills</span></div>'
+        '<table><thead><tr>'
+        '<th>#</th><th>Date</th><th>Trigger</th><th>Status</th>'
+        '<th class="num">Checked</th><th class="num">Failed</th><th>Detail</th>'
+        f'</tr></thead><tbody>{rows}</tbody></table>'
+        '</section>'
+        '<div class="foot">'
+        '<span>GhostBackup · Restore Drill Report</span>'
+        f'<span class="mono">{generated}{version_note}</span>'
+        '</div>'
+    )
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<title>GhostBackup Restore Drill Report</title>'
         f'<style>{_report_font_css()}{_HEALTH_REPORT_CSS}</style></head>'
         f'<body>{body}</body></html>'
     )
